@@ -31,6 +31,8 @@
   const ALCH = 'Orb of Alchemy';
   const ANNUL = 'Orb of Annulment';
   const BASE = 'base';
+  const ITEM = 'item'; // the user's own item (owned starts)
+  const FRACTURE = 'Fracturing Orb';
   const SIDE_NAME = { P: 'prefix', S: 'suffix' };
   const OTHER = { P: 'S', S: 'P' };
 
@@ -225,7 +227,12 @@
           (g.tiers.length ? ` (needs ${Math.min(...g.tiers.filter((m) => accept[m.i]).map((m) => m.lv))})` : ''));
       }
       sideCount[g.g]++;
+      // the mod placed on an owned item: the lowest tier asked for (or the first special one)
+      const ref = g.tiers.length ? g.tiers.filter((m) => accept[m.i]).sort((a, b) => b.tier - a.tier)[0] : null;
+      const ownedMod = ref ? ref.i : special[0];
       out.push({
+        have: t.have === 'frac' || t.have === 'have' ? t.have : null, ownedMod,
+        ownedDes: !ref && g.desec.some((m) => m.i === ownedMod),
         id, group: g.key, g: g.g, text: g.text, minTier: t.minTier, accept,
         canRoll: rollable.length > 0, desec, perfect, ess,
         minLv: rollable.length ? Math.min(...rollable.map((m) => m.lv)) : 0,
@@ -244,6 +251,7 @@
         if (shared && out[a].group !== out[b].group) errors.push(`"${out[a].text}" and "${out[b].text}" can't be on one item`);
       }
     }
+    if (out.length && out.every((t) => t.have)) errors.push('Every mod is already on your item: nothing to craft');
     return { targets: out, errors };
   }
 
@@ -253,13 +261,14 @@
       this.pool = pool;
       this.mods = []; // pool mod indices
       this.des = []; // parallel: 1 = desecrated
+      this.frac = []; // parallel: 1 = fractured (can't be removed)
       this.rarity = 0; // 0 normal, 1 magic, 2 rare
       this.fam = new Uint8Array(pool.famCount);
       this.n = { P: 0, S: 0 };
     }
     clone() {
       const c = new Item(this.pool);
-      c.mods = this.mods.slice(); c.des = this.des.slice(); c.rarity = this.rarity;
+      c.mods = this.mods.slice(); c.des = this.des.slice(); c.frac = this.frac.slice(); c.rarity = this.rarity;
       c.fam.set(this.fam); c.n = { P: this.n.P, S: this.n.S };
       return c;
     }
@@ -269,9 +278,9 @@
       for (const f of m.fi) if (this.fam[f]) return true;
       return false;
     }
-    add(i, des) {
+    add(i, des, frac) {
       const m = this.pool.mods[i];
-      this.mods.push(i); this.des.push(des ? 1 : 0);
+      this.mods.push(i); this.des.push(des ? 1 : 0); this.frac.push(frac ? 1 : 0);
       for (const f of m.fi) this.fam[f]++;
       this.n[m.g]++;
     }
@@ -279,9 +288,11 @@
       const m = this.pool.mods[this.mods[k]];
       for (const f of m.fi) this.fam[f]--;
       this.n[m.g]--;
-      this.mods.splice(k, 1); this.des.splice(k, 1);
+      this.mods.splice(k, 1); this.des.splice(k, 1); this.frac.splice(k, 1);
     }
     count() { return this.mods.length; }
+    /** Mods that can be removed (not fractured). */
+    free() { let n = 0; for (const f of this.frac) if (!f) n++; return n; }
   }
 
   /** Weighted pick of a normal mod on the open sides allowed by `sides` (array). -1 if none. */
@@ -369,13 +380,13 @@
       let n = 0;
       const mods = this.pool.mods;
       for (let k = 0; k < item.mods.length; k++) {
-        if ((side && mods[item.mods[k]].g !== side) || (desOnly && !item.des[k])) continue;
+        if (item.frac[k] || (side && mods[item.mods[k]].g !== side) || (desOnly && !item.des[k])) continue;
         n++;
       }
       if (!n) return false;
       let r = Math.floor(this.rng() * n);
       for (let k = 0; k < item.mods.length; k++) {
-        if ((side && mods[item.mods[k]].g !== side) || (desOnly && !item.des[k])) continue;
+        if (item.frac[k] || (side && mods[item.mods[k]].g !== side) || (desOnly && !item.des[k])) continue;
         if (r-- === 0) { item.removeAt(k); return true; }
       }
       return false;
@@ -413,6 +424,7 @@
       let hits = 0;
       for (const i of item.mods) if (this.targetOf[i] >= 0) hits++;
       if (hits < v.keep) return false;
+      if (v.fracTarget != null && !item.mods.some((i) => this.targetOf[i] === v.fracTarget)) return false;
       if (v.start === 'essence') {
         // the essence's mod has to fit (its family not on the item yet)
         const ess = this.pool.essences.get(v.essence);
@@ -423,7 +435,7 @@
 
     upgrade(item) {
       const v = this.v;
-      if (v.start === 'alch') return true;
+      if (v.start === 'alch' || v.start === 'owned') return true;
       item.rarity = 2;
       if (v.start === 'essence') {
         const ess = this.pool.essences.get(v.essence);
@@ -598,13 +610,61 @@
       return true;
     }
 
+    /**
+     * Exalt up to 4 mods, then a Fracturing Orb: it fractures one random mod. Kept only if that's a wanted one
+     * (the attempt fails otherwise: new base).
+     */
+    fractureStage(item) {
+      const v = this.v;
+      for (let guard = 0; item.count() < 4 && guard < 6; guard++) {
+        this.use(TIER_NAMES.exalt[0]);
+        if (!this.addRandom(item, BOTH, 0, 'exalt')) return false;
+      }
+      if (item.count() < 4) return false;
+      this.use(FRACTURE);
+      const k = Math.floor(this.rng() * item.count());
+      const ok = this.targetOf[item.mods[k]] === v.fracTarget;
+      this.hit('fracture', ok);
+      if (!ok) return false;
+      item.frac[k] = 1;
+      return true;
+    }
+
+    /**
+     * Keep `slots` removable mods next to the fractured ones (Annul the extra, Exalt the missing),
+     * then Chaos until everything is there: each Chaos swaps one of the removable mods.
+     */
+    reroll(item) {
+      const v = this.v;
+      for (let guard = 0; item.free() > v.slots && guard < 12; guard++) {
+        if (!(this.full & ~this.scan(item))) return true;
+        this.use(ANNUL);
+        this.removeRandom(item, null, false);
+      }
+      for (let guard = 0; item.free() < v.slots && guard < 12; guard++) {
+        if (!(this.full & ~this.scan(item))) return true;
+        this.use(TIER_NAMES.exalt[0]);
+        if (!this.addRandom(item, BOTH, 0, 'exalt')) break;
+      }
+      for (let step = 0; step < v.cap; step++) {
+        if (!(this.full & ~this.scan(item))) return true;
+        this.use(TIER_NAMES.chaos[v.rareTier]);
+        if (!this.removeRandom(item, null, false)) return false;
+        this.addRandom(item, BOTH, TIER_MIN_LV.chaos[v.rareTier], 'chaos');
+      }
+      return false;
+    }
+
     /** One attempt from a prepared start: true if the item got finished. */
     cycle(start) {
+      const v = this.v;
       const n = geometric(start.p, this.rng);
       for (const name in start.perAttempt) this.use(name, start.perAttempt[name] * n);
       const item = start.draw(this.rng);
       if (!(this.full & ~this.scan(item))) { this.doneEarly = true; return true; }
-      return this.upgrade(item) && this.rareStage(item);
+      if (!this.upgrade(item)) return false;
+      if (v.fracTarget != null && !this.fractureStage(item)) return false;
+      return v.finish === 'reroll' ? this.reroll(item) : this.rareStage(item);
     }
   }
 
@@ -638,6 +698,7 @@
    */
   function sampleStart(pool, targets, v, rng, budget) {
     const sim = new Sim(pool, targets, v, rng);
+    if (v.start === 'owned') return ownedStart(pool, targets, v, sim);
     if (v.start !== 'alch') return enumerateMagic(pool, sim, v);
     const items = [];
     let tries = 0;
@@ -654,6 +715,29 @@
     return {
       p: items.length / tries, perAttempt, hits: sim.hits, count: items.length,
       draw: (r) => items[Math.floor(r() * items.length)].clone(),
+    };
+  }
+
+  /** The user's rare: the mods they have (fractured or not) plus `junk` random other mods. */
+  function ownedStart(pool, targets, v, sim) {
+    const blank = new Item(pool);
+    blank.rarity = 2;
+    for (const t of targets) if (t.have) blank.add(t.ownedMod, t.ownedDes, t.have === 'frac');
+    return {
+      p: 1, perAttempt: { [ITEM]: 1 }, hits: {}, count: 1,
+      draw: (r) => {
+        const it = blank.clone();
+        for (let k = 0; k < (v.junk || 0); k++) {
+          for (let tries = 0; tries < 20; tries++) {
+            const i = rollMod(it, BOTH, 0, r);
+            if (i < 0) break;
+            if (sim.targetOf[i] >= 0) continue; // the other mods aren't ones you want
+            it.add(i);
+            break;
+          }
+        }
+        return it;
+      },
     };
   }
 
@@ -712,8 +796,9 @@
   }
 
   // ---------- recipe search ----------
-  function priceOf(prices, name, baseCost) {
+  function priceOf(prices, name, baseCost, itemCost) {
     if (name === BASE) return baseCost;
+    if (name === ITEM) return itemCost || 0;
     const p = prices[name];
     return p == null ? null : p;
   }
@@ -734,7 +819,32 @@
 
     // --- starts ---
     const starts = [];
-    for (const mt of tiersOk('transmute')) {
+    const owned = targets.some((t) => t.have);
+    const missing = targets.filter((t) => !t.have);
+    const missingLv = Math.max(0, ...missing.filter((t) => t.canRoll).map((t) => t.maxLv));
+    const chaosTiers = [0, 1, 2].filter((k) => TIER_MIN_LV.chaos[k] <= missingLv && has(TIER_NAMES.chaos[k]) && (opts.greater || k === 0));
+    // Chaos rerolls next to fractured mods: only for mods a Chaos can roll
+    const rerollOk = !magicOnly && chaosTiers.length && has(ANNUL) && missing.length && missing.every((t) => t.canRoll);
+    const nFrac = targets.filter((t) => t.have === 'frac').length;
+    const rerollDims = [
+      ['slots', [1, 2, 3, 4, 5].filter((k) => k <= 2 * pool.rareCap - 1)],
+      ['rareTier', chaosTiers],
+      ['cap', [4000]],
+    ];
+    if (owned) {
+      const base = { start: 'owned', keep: 0, junk: Math.max(0, Math.min(6, opts.ownedJunk | 0)) };
+      starts.push(Object.assign({}, base, { finish: 'exalt' }));
+      if (rerollOk && nFrac) starts.push(Object.assign({}, base, { finish: 'reroll' }));
+      // a wanted mod that isn't fractured yet: Fracturing Orb on your item (it's lost if it takes another mod)
+      if (has(FRACTURE) && pool.rareCap > 1) {
+        for (const t of targets) {
+          if (t.have !== 'have') continue;
+          starts.push(Object.assign({}, base, { finish: 'exalt', fracTarget: t.id }));
+          if (rerollOk) starts.push(Object.assign({}, base, { finish: 'reroll', fracTarget: t.id }));
+        }
+      }
+    }
+    for (const mt of owned ? [] : tiersOk('transmute')) {
       for (let keep = 0; keep <= Math.min(2, normal.length); keep++) {
         for (const aug of [false, true]) {
           if ((keep === 2 && !aug) || (keep === 0 && aug)) continue;
@@ -744,7 +854,7 @@
         }
       }
     }
-    if (!magicOnly) {
+    if (!magicOnly && !owned) {
       for (const t of targets) {
         for (const m of t.ess) {
           if (!has(m.ess) || starts.some((s) => s.essence === m.ess)) continue;
@@ -806,16 +916,34 @@
       crystOmens: om && has(OMEN.cryst.P) && has(OMEN.cryst.S),
     };
 
+    // Fracturing: make a rare with the hardest wanted mod, fracture it (1 in 4), then finish
+    if (!owned && !magicOnly && has(FRACTURE) && targets.length > 1) {
+      const odds = (t) => groupOdds(pool, t.group, t.minTier || 99, 0).any;
+      const hard = normal.slice().sort((a, b) => odds(a) - odds(b)).slice(0, 2);
+      for (const t of hard) {
+        const others = targets.filter((o) => o.id !== t.id);
+        const finishes = ['exalt'].concat(others.every((o) => o.canRoll) && chaosTiers.length && has(ANNUL) ? ['reroll'] : []);
+        for (const finish of finishes) {
+          if (has(ALCH)) starts.push({ start: 'alch', keep: 1, alchOmen: null, fracTarget: t.id, finish });
+          for (const mt of tiersOk('transmute').slice(0, 2)) {
+            for (const aug of [false, true]) starts.push({ start: 'regal', magicTier: mt, keep: 1, aug, fracTarget: t.id, finish });
+          }
+        }
+      }
+    }
+
     // chaos spam from an alchemy base: its own kind of recipe
     const chaosStarts = [];
-    if (!desT && !magicOnly && has(TIER_NAMES.chaos[0])) {
+    if (!desT && !magicOnly && !owned && has(TIER_NAMES.chaos[0])) {
       for (const s of starts) {
-        if (s.start === 'alch' && s.keep <= 1) chaosStarts.push(Object.assign({}, s, { chaosOnly: true }));
+        if (s.start === 'alch' && s.keep <= 1 && s.fracTarget == null) chaosStarts.push(Object.assign({}, s, { chaosOnly: true }));
       }
     }
     const chaosDims = [['fix', ['chaos'].concat(fixes.includes('chaosSide') ? ['chaosSide'] : [])], ['cap', [300]],
       ['sideOmens', [false]], ['rareTier', [0]], ['bone', [null]], ['des', [{}]], ['viaPerfect', [null]]];
-    return { starts, chaosStarts, dims, chaosDims, fixed };
+    // your own item: keep going instead of starting over
+    const ownedDims = dims.map(([k, vals]) => (k === 'cap' ? [k, [1500]] : [k, vals]));
+    return { starts, chaosStarts, dims, chaosDims, rerollDims, ownedDims, fixed };
   }
 
   function build(start, set, fixed) {
@@ -842,13 +970,15 @@
         for (const s of sets) out.push(build(st, s, sp.fixed));
       }
     };
-    expand(sp.starts, sp.dims);
+    expand(sp.starts.filter((s) => s.finish !== 'reroll' && s.start !== 'owned'), sp.dims);
+    expand(sp.starts.filter((s) => s.finish !== 'reroll' && s.start === 'owned'), sp.ownedDims);
+    expand(sp.starts.filter((s) => s.finish === 'reroll'), sp.rerollDims);
     expand(sp.chaosStarts, sp.chaosDims);
     return out;
   }
 
   function startKey(v) {
-    return [v.start, v.magicTier, v.keep, v.aug, v.essence, v.alchOmen].join('/');
+    return [v.start, v.magicTier, v.keep, v.aug, v.essence, v.alchOmen, v.fracTarget, v.junk].join('/');
   }
 
   /** Simulate `n` attempts of variant v. Cost per finished item = total spent / items finished. */
@@ -908,7 +1038,8 @@
   }
 
   // recipes of one kind differ only in settings; results show the best of each kind
-  const kindOf = (v) => v.start + (v.chaosOnly ? '-chaos' : '') + '-k' + v.keep + (v.essence ? '-' + v.essence : '');
+  const kindOf = (v) => v.start + (v.chaosOnly ? '-chaos' : '') + (v.fracTarget != null ? '-frac' + v.fracTarget : '') +
+    (v.finish === 'reroll' ? '-reroll' : '') + '-k' + v.keep + (v.essence ? '-' + v.essence : '');
 
   /**
    * Find the cheapest recipes. Async (yields to the UI); onProgress(fraction 0..1).
@@ -922,7 +1053,7 @@
       costOf(used) {
         let c = 0;
         for (const k in used) {
-          const p = priceOf(prices, k, baseCost);
+          const p = priceOf(prices, k, baseCost, opts.itemCost);
           if (p == null) return Infinity;
           c += p * used[k];
         }
@@ -934,7 +1065,9 @@
     const tick = () => new Promise((r) => setTimeout(r, 0));
     const screenN = opts.screenRuns || 120;
     const t0 = Date.now(), budgetMs = opts.budgetMs || 5000;
-    const entries = sp.starts.map((s) => ({ s, dims: sp.dims })).concat(sp.chaosStarts.map((s) => ({ s, dims: sp.chaosDims })));
+    const dimsOf = (s) => (s.finish === 'reroll' ? sp.rerollDims : s.start === 'owned' ? sp.ownedDims : sp.dims);
+    const entries = sp.starts.map((s) => ({ s, dims: dimsOf(s) }))
+      .concat(sp.chaosStarts.map((s) => ({ s, dims: sp.chaosDims })));
     const dimEvals = sp.dims.reduce((n, [, vals]) => n + vals.length - 1, 0);
     let steps = entries.length + 6 * dimEvals * 2 + 6, done = 0;
     const progress = async () => {
@@ -998,7 +1131,7 @@
   }
 
   const api = {
-    TIER_NAMES, TIER_MIN_LV, OMEN, ALCH, ANNUL, BASE, SIDE_NAME, OTHER,
+    TIER_NAMES, TIER_MIN_LV, OMEN, ALCH, ANNUL, BASE, ITEM, FRACTURE, SIDE_NAME, OTHER,
     preparePool, compileTargets, groupOdds, search, evaluate, variants, space, sampleStart, Sim, Item, mulberry32, bonesFor, firstValue,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

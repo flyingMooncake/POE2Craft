@@ -5,13 +5,16 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
 ## What it does
 
 - **Bases and mods for every equipment class**, taken from [poe2db](https://poe2db.tw/us/Modifiers): prefixes, suffixes, desecrated mods (Amanamu, Kurgal, Ulaman), essences, Perfect essences and alloys, corruption enchants and Bloodmarks.
+- **Filters** for bases (attribute type, Normal/Runeforged/Runemastered, required level) and a list of each class's uniques, with their mods and poe.ninja price.
 - **Odds:** each tier's weight, and the chance that one Exalted Orb hits it, on any side or with a Sinistral/Dextral Exaltation omen. Item level and the Greater/Perfect orbs' minimum modifier level are taken into account.
 - **Recipes:** pick up to 3 prefixes and 3 suffixes, each with the lowest tier you'd accept. The search tries these starts:
   - Transmute (+ Augment) then Regal;
   - an essence;
-  - Alchemy (with Sinistral/Dextral Alchemy omens).
+  - Alchemy (with Sinistral/Dextral Alchemy omens);
+  - Fracturing Orb: a rare with the hardest mod plus 3 others, fractured (1 in 4 takes the right mod);
+  - an item you already have or buy: mark mods as "On my item" or "Fractured on my item", give its price and how many other mods it has.
   
-  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens.
+  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens. Next to fractured mods the search also tries Chaos rerolls: Annul or Exalt to a set number of other mods, then Chaos until everything is there.
   
   For each recipe you get:
   - the steps;
@@ -24,7 +27,7 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
 It's a simulation, not a promise: read **How this is worked out** on the page before spending big. In short:
 - Desecrated mods have no public weights, so they are assumed equal.
 - Flask and charm pages on poe2db have no weights either.
-- Fracturing Orbs, Homogenising and Catalysing omens, and Bloodvials aren't modelled.
+- Homogenising, Catalysing and Whittling omens, Bloodvials and Recombinators aren't modelled.
 
 ## Use it
 

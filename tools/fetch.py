@@ -10,6 +10,7 @@ reused for 20 hours, so a rerun only refetches what is stale.
     python3 -I tools/fetch.py --league "Conquerors of Wraeclast" --refresh
 """
 import argparse
+from collections import Counter
 import gzip
 import html
 import json
@@ -49,6 +50,7 @@ GROUPS = [
                 "Time-Lost_Sapphire", "Time-Lost_Diamond"}),
 ]
 NINJA_TYPES = ["Currency", "Essences", "Ritual", "Abyss", "Breach", "Forgemarks", "Verisium"]
+NINJA_UNIQUE_TYPES = ["UniqueWeapons", "UniqueArmours", "UniqueAccessories", "UniqueFlasks", "UniqueCharms", "UniqueJewels"]
 GEN = {"1": "P", "2": "S"}
 
 
@@ -164,9 +166,28 @@ def parse_mods(view):
     return mods, sources
 
 
+def section(page_html, tab_id):
+    """The HTML of one poe2db tab (id="BodyArmoursItem"...), up to the next tab."""
+    i = page_html.find(f'id="{tab_id}"')
+    if i < 0:
+        return ""
+    j = page_html.find('class="tab-pane', page_html.find(">", i))
+    return page_html[i: j if j > 0 else len(page_html)]
+
+
+def attrs_of(req_text, props, cls):
+    """Attribute type of a base: 'str', 'dex_int', ... ('' = none)."""
+    if cls in SPLIT_CLASSES:
+        found = [a for a, key in (("str", "Armour"), ("dex", "Evasion Rating"), ("int", "Energy Shield")) if key in props]
+    else:
+        found = [a for a, key in (("str", "Str"), ("dex", "Dex"), ("int", "Int")) if re.search(rf"\d+ {key}\b", req_text)]
+    return "_".join(found)
+
+
 def parse_bases(page_html, cls):
+    tab = section(page_html, cls.replace("_", "") + "Item")
     bases, seen = [], set()
-    for card in re.split(r'<div class="col">', page_html)[1:]:
+    for card in re.split(r'<div class="col">', tab)[1:]:
         m = re.search(r'<a class="whiteitem [^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card)
         if not m or m.group(1) in seen:
             continue
@@ -179,20 +200,56 @@ def parse_bases(page_html, cls):
                 k, v = t.split(":", 1)
                 props[k.strip()] = v.strip()
         req = re.search(r'<div class="requirements">(.*?)</div>', card, re.S)
-        req_text = clean(req.group(1)) if req else ""
+        req_text = clean(req.group(1)).replace("Requires:", "").strip() if req else ""
         lvl = re.search(r"Level (\d+)", req_text)
         imps = [clean(x) for x in re.findall(r'<div class="implicitMod">(.*?)</div>', card, re.S)]
+        name = html.unescape(m.group(2)).strip()
+        variant = re.match(r"(Runeforged|Runemastered) ", name)
         bases.append({
-            "n": html.unescape(m.group(2)).strip(),
+            "n": name,
             "href": m.group(1),
             "cls": cls,
             "lv": int(lvl.group(1)) if lvl else 1,
-            "req": req_text.replace("Requires:", "").strip(),
+            "req": req_text,
+            "attr": attrs_of(req_text, props, cls),
+            "variant": variant.group(1) if variant else None,
             "props": props,
             "imp": imps,
             "icon": icon.group(1) if icon else None,
         })
     return bases
+
+
+def parse_uniques(page_html, cls):
+    tab = section(page_html, cls.replace("_", "") + "Unique")
+    out, seen = [], set()
+    for card in re.split(r'<div class="col">', tab)[1:]:
+        name = re.search(r'<span class="uniqueName">(.*?)</span>', card, re.S)
+        if not name:
+            continue
+        typeline = re.search(r'<span class="uniqueTypeLine">(.*?)</span>', card, re.S)
+        key = (clean(name.group(1)), clean(typeline.group(1)) if typeline else "")
+        if key in seen:
+            continue
+        seen.add(key)
+        href = re.search(r'<a class="UniqueItem"[^>]*href="([^"]+)"', card)
+        icon = re.search(r'<img[^>]*src="([^"]+)"', card)
+        req = re.search(r'<div class="requirements">(.*?)</div>', card, re.S)
+        req_text = clean(req.group(1)).replace("Requires:", "").strip() if req else ""
+        lvl = re.search(r"Level (\d+)", req_text)
+        out.append({
+            "n": key[0],
+            "base": key[1],
+            "href": href.group(1).replace("/us/", "") if href else None,
+            "cls": cls,
+            "lv": int(lvl.group(1)) if lvl else 1,
+            "req": req_text,
+            "attr": attrs_of(req_text, {}, ""),
+            "imp": [clean(x) for x in re.findall(r'<div class="implicitMod">(.*?)</div>', card, re.S)],
+            "mods": [clean(x) for x in re.findall(r'<div class="explicitMod">(.*?)</div>', card, re.S)],
+            "icon": icon.group(1) if icon else None,
+        })
+    return out
 
 
 def base_page(base, mod_pages):
@@ -234,6 +291,32 @@ def fetch_prices(league, refresh):
                     "v": round((line.get("volumePrimaryValue") or 0) * div_per_primary, 2),
                 }
     return prices, rates
+
+
+def fetch_unique_prices(league):
+    """name -> {d: divines, n: listings}, from the line with the most listings (not corrupted)."""
+    lg = urllib.parse.quote(league)
+    out = {}
+    for t in NINJA_UNIQUE_TYPES:
+        try:
+            body = get(f"{NINJA}stash/current/item/overview?league={lg}&type={t}", f"ninja-{t}.json",
+                       refresh=True, delay=0.3)
+        except Exception as ex:
+            log(f"  poe.ninja {t}: {ex}")
+            continue
+        o = json.loads(body)
+        core = o.get("core") or {}
+        r = dict(core.get("rates") or {})
+        r[core.get("primary", "divine")] = 1
+        div_per_primary = r.get("divine", 1)
+        for line in o.get("lines", []):
+            n, v = line.get("name"), line.get("primaryValue")
+            if not n or not v or line.get("corrupted"):
+                continue
+            k = line.get("listingCount") or 0
+            if n not in out or k > out[n]["n"]:
+                out[n] = {"d": round(v * div_per_primary, 4), "n": k}
+    return out
 
 
 def write_js(path, var_call, payload):
@@ -287,16 +370,22 @@ def main():
                           "noWeights": no_weights})
             log(f"  {p}: {len(mods)} mods ({normal} rollable)")
 
-        bases = []
+        bases, uniques = [], []
         for cls in BASE_CLASSES:
             body = page_html.get(cls) or get(POE2DB + cls, f"{cls}.html", a.refresh)
             found = parse_bases(body, cls)
+            # level 1 bases list no attribute requirement: give them the class's usual one
+            common = Counter(b["attr"] for b in found if b["attr"]).most_common(1)
             for b in found:
+                if not b["attr"] and common and cls not in SPLIT_CLASSES:
+                    b["attr"] = common[0][0]
                 b["page"] = base_page(b, set(mod_pages))
             bases += [b for b in found if b["page"]]
-            log(f"  {cls}: {len(found)} bases, {sum(1 for b in found if b['page'])} with a mod page")
+            uniq = parse_uniques(body, cls)
+            uniques += uniq
+            log(f"  {cls}: {len(found)} bases, {sum(1 for b in found if b['page'])} with a mod page, {len(uniq)} uniques")
 
-        data = {"pages": pages, "bases": bases}
+        data = {"pages": pages, "bases": bases, "uniques": uniques}
 
     data["meta"] = {
         "fetched": data.get("meta", {}).get("fetched") if a.prices_only else datetime.now(timezone.utc).isoformat(timespec="minutes"),
@@ -306,6 +395,8 @@ def main():
         "exaltedPerDivine": rates.get("exalted"),
     }
     data["prices"] = prices
+    data["uniquePrices"] = fetch_unique_prices(league)
+    log(f"unique prices: {len(data['uniquePrices'])}")
     write_js(index_path, "P2C.indexLoaded", data)
     log(f"wrote {index_path.relative_to(ROOT)}")
 
