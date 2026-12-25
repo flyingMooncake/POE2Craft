@@ -5,7 +5,8 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
 ## What it does
 
 - **Bases and mods for every equipment class**, taken from [poe2db](https://poe2db.tw/us/Modifiers): prefixes, suffixes, desecrated mods (Amanamu, Kurgal, Ulaman), essences, Perfect essences and alloys, corruption enchants and Bloodmarks.
-- **Craft ideas:** known 1.0 methods from community guides (fracture sniping, Chaos on a fractured +3 amulet, the fractured-Spirit +3 amulet finish, +2 minion helmets, 35% movement speed boots, Perfect Exalt fishing, Forgemarks, the Sanctify gamble), with their sources and today's prices of every currency they use. One click loads the item and mods into the calculator and prices the craft.
+- **Craft ideas:** known 1.0 methods from community guides (fracture sniping, Chaos on a fractured +3 amulet, the fractured-Spirit +3 amulet finish, +2 minion helmets, 35% movement speed boots, Perfect Exalt fishing, Forgemarks, the Sanctify gamble), with their sources and today's prices of every currency they use, plus build pieces found with the simulation (triple resistance Tenebrous Ring, life and resistances ring, Spirit + Energy Shield body armour, +4 projectile bow, +1 projectile quiver). One click loads the item and mods into the calculator and prices the craft.
+- **Which base and item level:** for the mods you picked, the chance per Exalt on every attribute type of the class and at the lowest item level each base can have, with a "Use" button. Bases whose implicit changes how many prefixes and suffixes a rare can have (Tenebrous Ring: 1 + 5) are suggested when your mods are mostly on one side, and the simulation uses that room.
 - **Filters** for bases (attribute type, Normal/Runeforged/Runemastered, required level) and a list of each class's uniques, with their mods and poe.ninja price.
 - **Odds:** each tier's weight, and the chance that one Exalted Orb hits it, on any side or with a Sinistral/Dextral Exaltation omen. Item level and the Greater/Perfect orbs' minimum modifier level are taken into account.
 - **Recipes:** pick up to 3 prefixes and 3 suffixes, each with the lowest tier you'd accept. The search tries these starts:
@@ -16,10 +17,11 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
   - Fracturing Orb: a rare with the hardest mod plus 3 others, fractured (1 in 4 takes the right mod; 1.0 rules: desecrated mods don't count, and an item that already has a fractured mod can't be fractured);
   - an item you already have or buy: mark mods as "On my item" or "Fractured on my item", give its price and how many other mods it has.
   
-  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens, or Chaos with Omen of Whittling) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens. Next to fractured mods the search also tries Chaos rerolls: Annul or Exalt to a set number of other mods, then Chaos until everything is there.
+  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens, or Chaos with Omen of Whittling) to make room. A "smart" Annulment uses the side omen only when it protects a wanted mod worth more than the omen. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens. Next to fractured mods the search also tries Chaos rerolls: Annul or Exalt to a set number of other mods, then Chaos until everything is there.
   
   For each recipe you get:
-  - the steps;
+  - the order: where each wanted mod comes from on the finished items (magic base, essence, Exalts, Chaos...), from the simulation;
+  - the steps, with the chance per Exalt of each missing mod;
   - the keep/restart rules;
   - the chances;
   - the average, median and 90th-percentile cost;

@@ -74,7 +74,7 @@
 
   // ---------- pool ----------
   /** Index a poe2db mod page for one base at one item level. */
-  function preparePool(page, ilvl, pageInfo) {
+  function preparePool(page, ilvl, pageInfo, base) {
     const famIdx = new Map();
     // poe2db lists weight 1 for mods whose real weight it doesn't know (mostly ones new or changed in 1.0):
     // on a page that has real weights, those are flagged instead of trusted.
@@ -181,10 +181,23 @@
     // Jewels: 2 prefixes + 2 suffixes. Flasks and charms: magic only.
     const grp = (pageInfo || {}).group;
     const rareCap = grp === 'Jewels' ? 2 : grp === 'Flasks & charms' ? 0 : 3;
+    const caps = affixCaps(base, rareCap);
     return {
-      page, info: pageInfo || {}, ilvl, mods, groups, side, flat, sideWeight, desec, essences, rareCap,
+      page, info: pageInfo || {}, ilvl, mods, groups, side, flat, sideWeight, desec, essences, rareCap, caps,
       famCount: famIdx.size,
     };
+  }
+
+  /** Prefixes / suffixes a rare of this base can have: some implicits change it (Tenebrous Ring 1 + 5...). */
+  function affixCaps(base, rareCap) {
+    const caps = { P: rareCap, S: rareCap };
+    if (base && rareCap) {
+      const re = /([+-]\d+) (Prefix|Suffix) Modifiers? allowed/g;
+      let m;
+      while ((m = re.exec((base.imp || []).join('\n')))) caps[m[2] === 'Prefix' ? 'P' : 'S'] += parseInt(m[1], 10);
+      caps.P = Math.max(0, caps.P); caps.S = Math.max(0, caps.S);
+    }
+    return caps;
   }
 
   /** Chance that one added mod lands in `group` at `minTier` or better. */
@@ -195,6 +208,26 @@
     for (const m of g.tiers) if (m.tier <= minTier && m.lv <= pool.ilvl && m.lv >= (minLv || 0)) w += m.w;
     const ws = pool.sideWeight(g.g, minLv), wo = pool.sideWeight(OTHER[g.g], minLv);
     return { any: ws + wo ? w / (ws + wo) : 0, side: ws ? w / ws : 0 };
+  }
+
+  /**
+   * Quick odds on any mod page without building a pool: for each wanted mod {group, minVal}, the chance one
+   * Exalt with a side omen hits it at item level `ilvl` (families ignored), and the item level it needs.
+   * For comparing bases and item levels. null = that mod doesn't roll on this page.
+   */
+  function quickOdds(page, specs, ilvl) {
+    const tot = { P: 0, S: 0 };
+    for (const m of page.mods) if (m.src === 'normal' && m.w > 0 && m.lv <= ilvl && (m.g === 'P' || m.g === 'S')) tot[m.g] += m.w;
+    return specs.map((sp) => {
+      const cut = sp.group.indexOf('|');
+      const side = sp.group.slice(0, cut), text = sp.group.slice(cut + 1);
+      if (side !== 'P' && side !== 'S') return null;
+      const acc = page.mods.filter((m) => m.src === 'normal' && m.g === side && m.k === text && m.w > 0 && firstValue(m.t) >= sp.minVal);
+      if (!acc.length) return null;
+      let w = 0, need = Infinity;
+      for (const m of acc) { need = Math.min(need, m.lv); if (m.lv <= ilvl) w += m.w; }
+      return { p: tot[side] ? w / tot[side] : 0, need };
+    });
   }
 
   // ---------- targets ----------
@@ -251,10 +284,10 @@
         fams: new Set(g.tiers.concat(g.desec, g.perfect, g.ess).flatMap((m) => m.fi)),
       });
     });
-    const most = pool.rareCap || 1;
     const what = pool.rareCap === 0 ? ' (flasks and charms are magic only)' : '';
-    if (sideCount.P > most) errors.push(`More than ${most} prefix${most > 1 ? 'es' : ''} picked${what}`);
-    if (sideCount.S > most) errors.push(`More than ${most} suffix${most > 1 ? 'es' : ''} picked${what}`);
+    const most = (s) => (pool.rareCap ? pool.caps[s] : 1);
+    if (sideCount.P > most('P')) errors.push(`More than ${most('P')} prefix${most('P') !== 1 ? 'es' : ''} picked${what}`);
+    if (sideCount.S > most('S')) errors.push(`More than ${most('S')} suffix${most('S') !== 1 ? 'es' : ''} picked${what}`);
     for (let a = 0; a < out.length; a++) {
       for (let b = a + 1; b < out.length; b++) {
         const shared = [...out[a].fams].some((f) => out[b].fams.has(f));
@@ -272,25 +305,25 @@
       this.mods = []; // pool mod indices
       this.des = []; // parallel: 1 = desecrated
       this.frac = []; // parallel: 1 = fractured (can't be removed)
+      this.src = []; // parallel: what added it ('magic', 'essence', 'exalt', 'chaos', ...)
       this.rarity = 0; // 0 normal, 1 magic, 2 rare
       this.fam = new Uint8Array(pool.famCount);
       this.n = { P: 0, S: 0 };
     }
     clone() {
       const c = new Item(this.pool);
-      c.mods = this.mods.slice(); c.des = this.des.slice(); c.frac = this.frac.slice(); c.rarity = this.rarity;
+      c.mods = this.mods.slice(); c.des = this.des.slice(); c.frac = this.frac.slice(); c.src = this.src.slice(); c.rarity = this.rarity;
       c.fam.set(this.fam); c.n = { P: this.n.P, S: this.n.S };
       return c;
     }
-    cap() { return this.rarity === 1 ? 1 : this.pool.rareCap; }
-    open(s) { return this.cap() - this.n[s]; }
+    open(s) { return (this.rarity === 1 ? 1 : this.pool.caps[s]) - this.n[s]; }
     blocked(m) {
       for (const f of m.fi) if (this.fam[f]) return true;
       return false;
     }
-    add(i, des, frac) {
+    add(i, des, frac, src) {
       const m = this.pool.mods[i];
-      this.mods.push(i); this.des.push(des ? 1 : 0); this.frac.push(frac ? 1 : 0);
+      this.mods.push(i); this.des.push(des ? 1 : 0); this.frac.push(frac ? 1 : 0); this.src.push(src || 'other');
       for (const f of m.fi) this.fam[f]++;
       this.n[m.g]++;
     }
@@ -298,7 +331,7 @@
       const m = this.pool.mods[this.mods[k]];
       for (const f of m.fi) this.fam[f]--;
       this.n[m.g]--;
-      this.mods.splice(k, 1); this.des.splice(k, 1); this.frac.splice(k, 1);
+      this.mods.splice(k, 1); this.des.splice(k, 1); this.frac.splice(k, 1); this.src.splice(k, 1);
     }
     count() { return this.mods.length; }
     /** Mods that can be removed (not fractured). */
@@ -380,7 +413,7 @@
     addRandom(item, sides, minLv, action) {
       const i = rollMod(item, sides, minLv, this.rng);
       if (i < 0) return false;
-      item.add(i);
+      item.add(i, false, false, action === 'transmute' || action === 'augment' ? 'magic' : action);
       this.hit(action, this.isTarget(i));
       return true;
     }
@@ -453,7 +486,7 @@
         const ok = ess.mods.filter((i) => !item.blocked(this.pool.mods[i]));
         this.use(v.essence);
         if (!ok.length) return false;
-        item.add(ok[Math.floor(this.rng() * ok.length)]);
+        item.add(ok[Math.floor(this.rng() * ok.length)], false, false, 'essence');
         return true;
       }
       // regal, with a coronation omen towards the one side that still needs mods
@@ -534,6 +567,7 @@
     fix(item, side) {
       const v = this.v;
       if (v.fix === 'chaos' || v.fix === 'chaosSide') { this.chaos(item, side); return; }
+      if (v.fix === 'smart') { this.smartFix(item, side); return; }
       if (v.fix === 'whittle') {
         // only worth it when the mod it would take is junk; else a plain Annulment
         const k = this.lowest(item);
@@ -547,6 +581,30 @@
       }
       this.use(ANNUL);
       this.removeRandom(item, null, false);
+    }
+
+    /**
+     * Make room on `side` the way a careful crafter would: a plain Annulment when nothing you want is at risk,
+     * a side Annulment omen when it keeps a valuable mod on the other side safe. Expected loss = chance the
+     * removal takes a wanted mod x what getting it back costs (v.smart.values).
+     */
+    smartFix(item, side) {
+      const sm = this.v.smart, mods = this.pool.mods;
+      let n = 0, ns = 0, lossAll = 0, lossSide = 0;
+      for (let k = 0; k < item.mods.length; k++) {
+        if (item.frac[k]) continue;
+        const id = this.targetOf[item.mods[k]], onSide = mods[item.mods[k]].g === side;
+        n++; if (onSide) ns++;
+        if (id >= 0) { lossAll += sm.values[id]; if (onSide) lossSide += sm.values[id]; }
+      }
+      if (!n) return;
+      const plain = sm.annul + lossAll / n;
+      const guarded = ns ? sm.annulSide[side] + lossSide / ns : Infinity;
+      const useOmen = guarded < plain;
+      this.hit('smartOmen', useOmen);
+      if (useOmen) this.use(OMEN.annul[side]);
+      this.use(ANNUL);
+      this.removeRandom(item, useOmen ? side : null, false);
     }
 
     /** Index of the lowest-level mod a Chaos can take (ties: random), -1 if none. */
@@ -569,6 +627,7 @@
       item.removeAt(k);
       this.addRandom(item, BOTH, TIER_MIN_LV.chaos[v.rareTier], 'chaos');
     }
+
 
     perfectEssence(item, t) {
       const v = this.v, pool = this.pool;
@@ -593,7 +652,7 @@
       const ok = ess.mods.filter((i) => !item.blocked(pool.mods[i]));
       if (!ok.length || item.open(s) <= 0) return true;
       const i = ok[Math.floor(this.rng() * ok.length)];
-      item.add(i);
+      item.add(i, false, false, 'perfect');
       this.hit('perfect', this.isTarget(i));
       return true;
     }
@@ -643,7 +702,7 @@
         pick = opts.find((i) => this.isTarget(i));
       }
       this.hit('desecrate', pick !== undefined);
-      item.add(pick !== undefined ? pick : opts[0], true);
+      item.add(pick !== undefined ? pick : opts[0], true, false, 'desecrate');
       return true;
     }
 
@@ -703,6 +762,7 @@
       const n = geometric(start.p, this.rng);
       for (const name in start.perAttempt) this.use(name, start.perAttempt[name] * n);
       const item = start.draw(this.rng);
+      this.item = item;
       if (!(this.full & ~this.scan(item))) { this.doneEarly = true; return true; }
       if (!this.upgrade(item)) return false;
       if (v.fracTarget != null && !this.fractureStage(item)) return false;
@@ -764,7 +824,7 @@
   function ownedStart(pool, targets, v, sim) {
     const blank = new Item(pool);
     blank.rarity = 2;
-    for (const t of targets) if (t.have) blank.add(t.ownedMod, t.ownedDes, t.have === 'frac');
+    for (const t of targets) if (t.have) blank.add(t.ownedMod, t.ownedDes, t.have === 'frac', 'owned');
     return {
       p: 1, perAttempt: { [ITEM]: 1 }, hits: {}, count: 1,
       draw: (r) => {
@@ -774,7 +834,7 @@
             const i = rollMod(it, BOTH, 0, r);
             if (i < 0) break;
             if (sim.targetOf[i] >= 0) continue; // the other mods aren't ones you want
-            it.add(i);
+            it.add(i, false, false, 'owned');
             break;
           }
         }
@@ -808,7 +868,7 @@
       for (const m of mods) if (sim.targetOf[m.i] >= 0) hits++;
       if (hits < v.keep) return;
       const it = blank.clone();
-      for (const m of mods) it.add(m.i);
+      for (const m of mods) it.add(m.i, false, false, 'magic');
       if (!sim.keep(it)) return;
       p += prob;
       kept.push({ mods: mods.map((m) => m.i), cum: p });
@@ -831,7 +891,7 @@
         let lo = 0, hi = kept.length - 1;
         while (lo < hi) { const mid = (lo + hi) >> 1; if (kept[mid].cum < x) lo = mid + 1; else hi = mid; }
         const it = blank.clone();
-        for (const i of kept[lo].mods) it.add(i);
+        for (const i of kept[lo].mods) it.add(i, false, false, 'magic');
         return it;
       },
     };
@@ -869,7 +929,7 @@
     const rerollOk = !magicOnly && chaosTiers.length && has(ANNUL) && missing.length && missing.every((t) => t.canRoll);
     const nFrac = targets.filter((t) => t.have === 'frac').length;
     const rerollDims = [
-      ['slots', [1, 2, 3, 4, 5].filter((k) => k <= 2 * pool.rareCap - 1)],
+      ['slots', [1, 2, 3, 4, 5].filter((k) => k <= pool.caps.P + pool.caps.S - 1)],
       ['rareTier', chaosTiers],
       // your own item: you keep rolling until it hits; from white bases a new base is cheaper past a point
       ['cap', [owned ? 20000 : 4000]],
@@ -924,6 +984,21 @@
     if (om && has(OMEN.annul.P) && has(OMEN.annul.S)) fixes.push('annulSide');
     if (om && has(OMEN.erase.P) && has(OMEN.erase.S)) fixes.push('chaosSide');
     if (om && has(OMEN.whittle) && has(TIER_NAMES.chaos[0])) fixes.push('whittle');
+    // what losing each wanted mod costs: the cheapest exalt tier's cost per hit with a side omen
+    const pr = (n) => (prices[n] == null ? Infinity : prices[n]);
+    const values = targets.map((t) => {
+      if (t.have === 'frac') return 0;
+      if (!t.canRoll) return t.perfect.length ? pr(t.perfect[0].ess) : 50; // desecrated: a few bones
+      let best = Infinity;
+      for (let k = 0; k < 3; k++) {
+        const p = groupOdds(pool, t.group, t.minTier || 99, TIER_MIN_LV.exalt[k]).side;
+        const c = pr(TIER_NAMES.exalt[k]) + (om ? pr(OMEN.exalt[t.g]) : 0) + pr(ANNUL);
+        if (p > 0 && isFinite(c)) best = Math.min(best, c / p);
+      }
+      return isFinite(best) ? best : 1000;
+    });
+    const smartOk = has(ANNUL) && om && has(OMEN.annul.P) && has(OMEN.annul.S);
+    if (smartOk) fixes.unshift('smart');
     const desT = targets.find((t) => !t.canRoll && t.desec.length);
     let bones = [null], des = [{}];
     if (desT) {
@@ -959,6 +1034,7 @@
     const fixed = {
       regalOmen: om && has(OMEN.regal.P) && has(OMEN.regal.S),
       crystOmens: om && has(OMEN.cryst.P) && has(OMEN.cryst.S),
+      smart: { values, annul: pr(ANNUL), annulSide: { P: pr(ANNUL) + pr(OMEN.annul.P), S: pr(ANNUL) + pr(OMEN.annul.S) } },
     };
 
     const odds = (t) => groupOdds(pool, t.group, t.minTier || 99, 0).any;
@@ -1050,6 +1126,7 @@
     rng = mulberry32(ctx.opts.seed || 12345); // same random stream for every variant: fair comparison
     const costs = new Float64Array(n), oks = new Uint8Array(n);
     const usedSum = Object.create(null), hits = Object.create(null);
+    const got = targets.map(() => Object.create(null)); // target id -> how it got on finished items
     let succ = 0, spent = 0;
     for (let c = 0; c < n; c++) {
       const sim = new Sim(pool, targets, v, rng);
@@ -1058,7 +1135,14 @@
       if (!isFinite(cost)) return null;
       costs[c] = cost; oks[c] = ok ? 1 : 0;
       spent += cost;
-      if (ok) succ++;
+      if (ok) {
+        succ++;
+        const it = sim.item;
+        if (it) for (let k = 0; k < it.mods.length; k++) {
+          const id = sim.targetOf[it.mods[k]];
+          if (id >= 0) got[id][it.src[k]] = (got[id][it.src[k]] || 0) + 1;
+        }
+      }
       // clearly worse than the best so far: stop early
       if (bound && c >= 30 && spent / Math.max(succ, 0.5) > bound * 2.5) return { v, mean: Infinity, okRate: succ / (c + 1), keepP: start.p, n: c + 1 };
       for (const k in sim.used) usedSum[k] = (usedSum[k] || 0) + sim.used[k];
@@ -1091,6 +1175,7 @@
     crafts.sort((x, y) => x - y);
     return {
       v, mean: spent / succ, p50: crafts[300], p90: crafts[540], used, hits,
+      got: got.map((g) => { const o = {}; for (const k in g) o[k] = g[k] / succ; return o; }),
       keepP: start.p, startHits: start.hits, okRate: succ / n, n,
       crafts: Float64Array.from(crafts), // sorted cost of 600 resampled whole crafts (profit odds)
     };
@@ -1208,7 +1293,7 @@
 
   const api = {
     TIER_NAMES, TIER_MIN_LV, OMEN, ALCH, ANNUL, BASE, ITEM, FRACTURE, SIDE_NAME, OTHER,
-    preparePool, compileTargets, groupOdds, search, evaluate, variants, space, sampleStart, Sim, Item, mulberry32, bonesFor, firstValue,
+    preparePool, compileTargets, groupOdds, quickOdds, affixCaps, search, evaluate, variants, space, sampleStart, Sim, Item, mulberry32, bonesFor, firstValue,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.P2CEngine = api;

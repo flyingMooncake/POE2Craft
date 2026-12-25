@@ -251,7 +251,7 @@
         h('p', null, richText(idea.blurb)),
         h('ol', null, idea.steps.map((st) => h('li', null, richText(st)))),
         idea.note ? h('p', { class: 'note' }, richText(idea.note)) : null,
-        idea.source ? h('p', { class: 'src' }, 'Source: ', h('a', { href: idea.source.url, target: '_blank', rel: 'noopener', text: idea.source.label }), idea.source.date ? ' · ' + idea.source.date : '') : null,
+        idea.source ? h('p', { class: 'src' }, 'Source: ', idea.source.url ? h('a', { href: idea.source.url, target: '_blank', rel: 'noopener', text: idea.source.label }) : idea.source.label, idea.source.date ? ' · ' + idea.source.date : '') : null,
         h('div', { class: 'btns' },
           loadable ? h('button', { class: 'go small', onclick: () => loadIdea(idea, true), text: 'Load and find the recipe' }) : null,
           loadable ? h('button', { class: 'btn-small', onclick: () => loadIdea(idea, false), text: 'Load only' }) : null,
@@ -460,7 +460,7 @@
 
   function rebuildPool() {
     if (!S.page) return;
-    S.pool = E.preparePool(S.page, S.ilvl, S.pageInfo);
+    S.pool = E.preparePool(S.page, S.ilvl, S.pageInfo, S.base);
     S.targets = S.targets.filter((t) => S.pool.groups.has(t.group));
     S.results = null;
     renderBaseCard();
@@ -622,8 +622,8 @@
     box.textContent = '';
     if (!S.pool) return;
     if (!S.targets.length) {
-      const most = S.pool.rareCap || 1;
-      box.append(h('div', { class: 'empty', text: `Pick up to ${most} prefix${most > 1 ? 'es' : ''} and ${most} suffix${most > 1 ? 'es' : ''}: open a mod in the middle and click "want T…+" on the lowest tier you'd accept.` }));
+      const mp = S.pool.rareCap ? S.pool.caps.P : 1, ms = S.pool.rareCap ? S.pool.caps.S : 1;
+      box.append(h('div', { class: 'empty', text: `Pick up to ${mp} prefix${mp !== 1 ? 'es' : ''} and ${ms} suffix${ms !== 1 ? 'es' : ''}: open a mod in the middle and click "want T…+" on the lowest tier you'd accept.` }));
     }
     for (const t of S.targets) {
       const g = S.pool.groups.get(t.group);
@@ -667,11 +667,111 @@
     const { errors, warnings } = E.compileTargets(S.pool, S.targets);
     const nP = S.targets.filter((t) => modSide(t.group) === 'P').length;
     const nS = S.targets.filter((t) => modSide(t.group) === 'S').length;
-    const most = S.pool.rareCap || 1;
-    box.append(h('div', { class: 'slots', text: `Prefixes ${nP}/${most} · Suffixes ${nS}/${most}` + (S.pool.rareCap === 0 ? ' (magic only)' : '') }));
+    const capP = S.pool.rareCap ? S.pool.caps.P : 1, capS = S.pool.rareCap ? S.pool.caps.S : 1;
+    box.append(h('div', { class: 'slots', text: `Prefixes ${nP}/${capP} · Suffixes ${nS}/${capS}` + (S.pool.rareCap === 0 ? ' (magic only)' : '') +
+      (S.pool.rareCap && (capP !== S.pool.rareCap || capS !== S.pool.rareCap) ? ` (${S.base.n}'s implicit)` : '') }));
     for (const e of errors) box.append(h('div', { class: 'err', text: e }));
     for (const w of warnings) box.append(h('div', { class: 'warn', text: w }));
     $('go').disabled = !S.targets.length || errors.length > 0 || S.running;
+    renderAdvisor();
+  }
+
+  // ---------- which base: attribute types and item levels compared ----------
+  let advisorId = 0, advisorKey = '';
+  async function renderAdvisor() {
+    const box = $('advisor');
+    const key = [S.cls, S.base && S.base.n, S.ilvl, S.targets.map((t) => t.group + t.minTier + t.have).join(',')].join('/');
+    if (key === advisorKey) return;
+    advisorKey = key;
+    const id = ++advisorId;
+    box.textContent = '';
+    if (!S.pool || !S.base || !S.targets.length || S.targets.some((t) => t.have)) return;
+    const specs = [];
+    for (const t of S.targets) {
+      const g = S.pool.groups.get(t.group);
+      if (!g || !g.tiers.length) continue;
+      const ref = t.minTier ? g.tiers[Math.min(t.minTier, g.tiers.length) - 1] : null;
+      specs.push({ group: t.group, minVal: ref ? ref.val : -Infinity,
+        name: g.text.split('\n')[0] + (t.minTier ? (t.minTier === 1 ? ' (T1)' : ` (T${t.minTier}+)`) : '') });
+    }
+    if (!specs.length) return;
+    const keys = [...new Set(basesOf(S.cls).map((b) => b.page))];
+    const pages = await Promise.all(keys.map((k) => P2C.loadPage(k).catch(() => null)));
+    if (id !== advisorId) return;
+    // a lower total = fewer rolls to hit every mod once
+    const total = (odds) => odds.reduce((sum, o) => sum + (o && o.p > 0 ? 1 / o.p : Infinity), 0);
+    const rows = [];
+    const add = (pg, k, b, il, tag) => {
+      if (rows.some((r) => r.b === b && r.il === il)) { if (tag === 'yours') rows.find((r) => r.b === b && r.il === il).yours = true; return; }
+      const odds = E.quickOdds(pg, specs, il);
+      rows.push({ k, b, il, odds, total: total(odds), tag, yours: tag === 'yours' });
+    };
+    keys.forEach((k, n) => {
+      const pg = pages[n];
+      if (!pg) return;
+      const plain = basesOf(S.cls).filter((b) => b.page === k && !b.variant);
+      if (!plain.length) return;
+      const need = Math.max(1, ...E.quickOdds(pg, specs, 100).map((o) => (o ? o.need : 1)));
+      if (S.base.page === k) {
+        // your base type: yours, then the same base at the lowest item level it can have
+        add(pg, k, S.base, S.ilvl, 'yours');
+        add(pg, k, S.base, Math.max(need, S.base.lv), 'low');
+        // armour: a lower base that drops below your base's level (lower defences)
+        if (keys.length > 1 && S.base.lv > need) {
+          const low = plain.find((b) => b.lv <= need);
+          if (low) add(pg, k, low, need, 'low');
+        }
+      } else {
+        // another attribute type: its top base (best defences), and one that drops low enough for the trick
+        const top = plain[0];
+        add(pg, k, top, Math.max(need, top.lv), 'top');
+        const low = plain.find((b) => b.lv <= need);
+        if (low && low !== top) add(pg, k, low, need, 'low');
+      }
+    });
+    if (!rows.length) return;
+    rows.sort((a, b) => a.total - b.total);
+    const mine = rows.find((r) => r.yours);
+    const label = (k) => (P2C.index.pages.find((x) => x.key === k) || { label: pretty(k) }).label;
+    const props = (b) => Object.entries(b.props || {}).map(([k, v]) => k + ' ' + v).join(', ');
+    const wrap = h('details', { class: 'advisor', open: rows[0] !== mine && (!mine || rows[0].total < mine.total * 0.9) },
+      h('summary', null, 'Which base and item level? ',
+        mine && rows[0] !== mine && rows[0].total < mine.total * 0.97
+          ? h('span', { class: 'good', text: `${label(rows[0].k)} ${rows[0].b.n}, item level ${rows[0].il}: ${pct(1 - rows[0].total / mine.total)} fewer rolls` })
+          : h('span', { class: 'dim', text: 'yours is the easiest' })),
+      h('p', { class: 'hint', text: 'Chance per Exalt with a side omen for each mod, on each base type at the lowest item level it can have. ' +
+        (keys.length > 1 ? 'Each attribute type has its own mod pool. ' : 'Every base here shares one mod pool: pick it for its implicit. ') +
+        'A base drops at its own level or higher; a lower item level leaves out high-level mods you don\'t want, but lower bases have lower defences.' }));
+    const shown = rows.slice(0, 6);
+    if (mine && !shown.includes(mine)) shown.push(mine);
+    for (const r of shown) {
+      const rel = mine && r !== mine ? (r.total < mine.total ? pct(1 - r.total / mine.total) + ' fewer rolls' : (r.total / mine.total).toFixed(1) + '× the rolls') : '';
+      wrap.append(h('div', { class: 'adv-row' + (r === rows[0] ? ' best' : '') + (r.yours ? ' yours' : '') },
+        h('div', { class: 'adv-name' },
+          h('b', { text: r.b.n }), ` · ${label(r.k)} · item level ${r.il}`,
+          r.yours ? h('span', { class: 'tag', text: 'yours' }) : null,
+          r.tag === 'low' && !r.yours ? h('span', { class: 'tag', text: 'lower item level' }) : null,
+          rel ? h('span', { class: 'rel', text: rel }) : null,
+          !r.yours ? h('button', { class: 'btn-small', onclick: () => { S.ilvl = r.il; $('ilvl').value = r.il; advisorKey = ''; selectBase(r.b, true); }, text: 'Use' }) : null),
+        h('div', { class: 'adv-odds', text: specs.map((sp, i) => `${sp.name}: ${r.odds[i] ? (r.odds[i].p > 0 ? oneIn(r.odds[i].p) : 'not at this level') : "doesn't roll"}`).join(' · ') + (props(r.b) ? ' · ' + props(r.b) : '') })));
+    }
+    // bases whose implicit gives more room on the side most of your mods are on
+    const nP = S.targets.filter((t) => modSide(t.group) === 'P').length, nS = S.targets.filter((t) => modSide(t.group) === 'S').length;
+    const myCaps = S.pool.caps;
+    const roomy = basesOf(S.cls).filter((b) => b.page === S.base.page && !b.variant && b !== S.base).map((b) => ({ b, caps: E.affixCaps(b, S.pool.rareCap) }))
+      .filter((x) => x.caps.P >= nP && x.caps.S >= nS && (x.caps.P - nP) + (x.caps.S - nS) > 0 &&
+        ((nS > nP && x.caps.S > myCaps.S) || (nP > nS && x.caps.P > myCaps.P)))
+      .sort((a, b) => (nS > nP ? b.caps.S - a.caps.S : b.caps.P - a.caps.P));
+    if (roomy.length) {
+      const x = roomy[0];
+      wrap.open = true;
+      wrap.querySelector('summary').append(h('span', { class: 'good', text: ` · ${x.b.n} has room for ${x.caps.P} prefix${x.caps.P !== 1 ? 'es' : ''} and ${x.caps.S} suffix${x.caps.S !== 1 ? 'es' : ''}` }));
+      wrap.append(h('div', { class: 'adv-row best' },
+        h('div', { class: 'adv-name' }, h('b', { text: x.b.n }), ` · ${x.caps.P} prefix${x.caps.P !== 1 ? 'es' : ''} + ${x.caps.S} suffix${x.caps.S !== 1 ? 'es' : ''} (its implicit)`,
+          h('button', { class: 'btn-small', onclick: () => { advisorKey = ''; selectBase(x.b, true); }, text: 'Use' })),
+        h('div', { class: 'adv-odds', text: `Same mod pool, more room on the side your ${nS > nP ? nS + ' suffixes' : nP + ' prefixes'} need: fewer mods to clear while you roll. Run the recipe on it to compare.` })));
+    }
+    box.append(wrap);
   }
 
   // ---------- search ----------
@@ -737,8 +837,25 @@
       annulSide: [cur(E.ANNUL), ' with ', cur(E.OMEN.annul.P), ' / ', cur(E.OMEN.annul.S), ' (only from that side)'],
       chaos: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' (swaps a random mod; if it takes a wanted one, keep going)'],
       chaosSide: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' with ', cur(E.OMEN.erase.P), ' / ', cur(E.OMEN.erase.S), ' (only swaps on that side)'],
+      smart: [cur(E.ANNUL), '; add ', cur(E.OMEN.annul.P), ' / ', cur(E.OMEN.annul.S),
+        ' (it only removes from the side that needs room) when a mod you want sits on the other side and is worth more than the omen. With nothing to lose, plain Annulment'],
       whittle: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' with ', cur(E.OMEN.whittle), ' (swaps the lowest-level mod, so higher-level wanted mods stay; plain ', cur(E.ANNUL), ' when the lowest one is a wanted mod)'],
     }[v.fix];
+  }
+
+  /** Per mod: the chance one Exalt (this recipe's tier) with a side omen gives it. */
+  function exaltOdds(res, normal) {
+    const v = res.v;
+    const want = normal.filter((t) => {
+      const g = (res.got || [])[t.id] || {};
+      return (g.exalt || 0) + (g.chaos || 0) > 0.05;
+    });
+    if (!want.length) return null;
+    const omen = (t) => (t.g === 'P' ? 'Sinistral' : 'Dextral');
+    return h('span', { class: 'note', text: ' With the omen: ' + want.map((t) => {
+      const o = E.groupOdds(S.pool, t.group, t.minTier || 99, E.TIER_MIN_LV.exalt[v.rareTier]);
+      return `${S.pool.groups.get(t.group).text.split('\n')[0]} ${oneIn(o.side)} (${omen(t)})`;
+    }).join(', ') + '.' });
   }
 
   function recipeTitle(v, targets) {
@@ -844,7 +961,8 @@
         steps.push(h('li', null, cur(ex), v.rareTier ? ` (skips mods below level ${E.TIER_MIN_LV.exalt[v.rareTier]})` : '',
           ' while the side that still needs a mod has room',
           v.sideOmens ? [': add ', cur(E.OMEN.exalt.P), ' or ', cur(E.OMEN.exalt.S), ' when only one side still needs mods'] : '', '.',
-          res.hits.exalt ? h('span', { class: 'note', text: ` Each exalt hits a wanted mod ${pct(res.hits.exalt[1] / res.hits.exalt[0])} of the time.` }) : null));
+          res.hits.exalt ? h('span', { class: 'note', text: ` Each exalt hits a wanted mod ${pct(res.hits.exalt[1] / res.hits.exalt[0])} of the time.` }) : null,
+          exaltOdds(res, normal)));
         steps.push(h('li', null, 'When that side is full of mods you don\'t want: ', fixTxt(v), '.'));
       } else if (targets.some((t) => !t.canRoll)) {
         steps.push(h('li', null, 'If the side the last mod needs is full: ', fixTxt(v), '. If that takes one of your mods, ',
@@ -888,8 +1006,64 @@
         h('span', { class: 'cost' }, '≈ ' + money(res.mean), h('small', { text: ' average' }))),
       h('div', { class: 'spread', text: `Half of crafts cost under ${money(res.p50)}, 9 in 10 under ${money(res.p90)}.` }),
       profitLine(res),
+      orderLine(res, targets),
       h('ol', null, steps),
       h('details', null, h('summary', null, 'Currency used per finished item'), tbl));
+  }
+
+  // where each wanted mod came from on the finished items (simulation), in crafting order
+  const SRC = {
+    owned: [0, 'already on your item'], magic: [1, 'on the magic base'], alch: [1, 'in the Alchemy roll'],
+    regal: [2, 'from the Regal Orb'], essence: [2, 'from the essence, for sure'], exalt: [3, 'from Exalts'],
+    chaos: [3, 'from Chaos'], perfect: [4, 'from the Perfect essence'], desecrate: [5, 'from the Abyss bone'], other: [3, 'from later rolls'],
+  };
+  function orderLine(res, targets) {
+    if (!res.got) return null;
+    const v = res.v;
+    const tt = (t) => S.pool.groups.get(t.group).text.split('\n')[0] + (t.minTier ? (t.minTier === 1 ? ' T1' : ` T${t.minTier}+`) : '');
+    const list = targets.map((t) => {
+      const ent = Object.entries(res.got[t.id] || {}).sort((a, b) => b[1] - a[1]);
+      const main = ent.length ? ent[0][0] : 'other';
+      const alt = ent[1] && ent[1][1] >= 0.2 ? ent[1][0] : null;
+      const rank = t.have === 'frac' ? -1 : (SRC[main] || SRC.other)[0];
+      return { t, main, alt, rank, frac: t.have === 'frac' || v.fracTarget === t.id };
+    }).sort((a, b) => a.rank - b.rank || (a.frac ? -1 : 0) - (b.frac ? -1 : 0));
+    const lab = (src) => (SRC[src] || SRC.other)[1];
+    // a magic item has one prefix and one suffix: two mods of one side can't both come from it
+    const steps = [];
+    for (const x of list) {
+      const last = steps[steps.length - 1];
+      if (last && x.main === 'magic' && last.main === 'magic' && !x.frac && !last.frac) last.items.push(x);
+      else steps.push({ main: x.main, frac: x.frac, items: [x] });
+    }
+    const parts = [];
+    steps.forEach((st, n) => {
+      if (n) parts.push(' → ');
+      const x = st.items[0];
+      if (st.items.length === 1) {
+        parts.push(h('span', { class: 'step' }, h('b', { text: tt(x.t) }), ' ' + lab(x.main) +
+          (x.alt ? ` (or ${lab(x.alt)})` : '') +
+          (x.t.have === 'frac' ? ' (fractured)' : v.fracTarget === x.t.id ? ', then fractured' : '')));
+        return;
+      }
+      const bySide = { P: st.items.filter((y) => y.t.g === 'P'), S: st.items.filter((y) => y.t.g === 'S') };
+      const span = h('span', { class: 'step' });
+      ['P', 'S'].filter((sd) => bySide[sd].length).forEach((sd, k) => {
+        const its = bySide[sd];
+        if (k) span.append(' and ');
+        its.forEach((y, j) => { if (j) span.append(' or '); span.append(h('b', { text: tt(y.t) })); });
+      });
+      span.append(' ' + lab('magic'));
+      const crowded = bySide.P.length > 1 || bySide.S.length > 1;
+      if (crowded) {
+        const alts = {};
+        for (const y of st.items) if (y.alt) alts[y.alt] = (alts[y.alt] || 0) + 1;
+        const alt = Object.keys(alts).sort((a, b) => alts[b] - alts[a])[0];
+        span.append(`, the other ${alt ? lab(alt) : lab('other')}`);
+      }
+      parts.push(span);
+    });
+    return h('div', { class: 'order', title: 'From the simulation: where each mod you want came from on the finished items' }, h('span', { class: 'lbl', text: 'Order: ' }), parts);
   }
 
   function profitLine(res) {
@@ -918,6 +1092,9 @@
       'poe2db lists weight 1 for about 60 mods, most of them new or changed in 1.0 (spell levels on staves and wands, minion levels on sceptres, cast speed on jewellery...). Their real weights are unknown: they show "weight ?" and the recipes treat them as almost impossible to roll.',
       'The search also hunts the hardest mod first: Transmute/Augment or Alchemy until it shows up, then the rest. White bases count toward the "at most N bases" limit; when a cheaper recipe needs more, the result says so.',
       'Mark mods as "On my item" or "Fractured on my item" to start from an item you have or buy: give its price and how many other mods it has.',
+      'Making room: besides plain Annulment and Chaos, the search tries a rule that picks per Annulment. With nothing you want at risk it uses a plain Annulment; when a wanted mod sits on the other side and is worth more than the omen (what it would cost to add it again), it adds the side Annulment omen.',
+      '"Order" under each recipe comes from the simulation: where each wanted mod came from on the finished items (magic base, Alchemy, essence, Exalts, Chaos...).',
+      '"Which base and item level?" compares the chance per Exalt (with a side omen) of each mod on every attribute type, at the lowest item level each base can have (a base never drops below its own level). It is a quick check: run the recipe on the base it suggests to compare costs. Bases whose implicit changes the number of prefixes and suffixes (Tenebrous, Penumbra, Dusk and Gloam rings...) are simulated with that room on rares; a magic item is taken as 1 prefix + 1 suffix on them too (not sure).',
       'Not modelled: Catalysing and Homogenising omens (no published numbers; Homogenising no longer drops), Forgemarks and Bloodvials (1.0 Reforging Bench), Sanctification, Recombinators. Omen of Greater Exaltation is never cheaper than two Exalted Orbs at today\'s prices.',
     ];
     const ul = $('assumptions');
