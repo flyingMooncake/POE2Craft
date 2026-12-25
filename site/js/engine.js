@@ -25,6 +25,7 @@
     cryst: { P: 'Omen of Sinistral Crystallisation', S: 'Omen of Dextral Crystallisation' },
     necro: { P: 'Omen of Sinistral Necromancy', S: 'Omen of Dextral Necromancy' },
     light: 'Omen of Light',
+    whittle: 'Omen of Whittling',
     echoes: 'Omen of Abyssal Echoes',
     faction: { Ulaman: 'Omen of the Sovereign', Amanamu: 'Omen of the Liege', Kurgal: 'Omen of the Blackblooded' },
   };
@@ -75,12 +76,16 @@
   /** Index a poe2db mod page for one base at one item level. */
   function preparePool(page, ilvl, pageInfo) {
     const famIdx = new Map();
+    // poe2db lists weight 1 for mods whose real weight it doesn't know (mostly ones new or changed in 1.0):
+    // on a page that has real weights, those are flagged instead of trusted.
+    const realWeights = page.mods.some((m) => m.src === 'normal' && m.w > 1);
     const famOf = (f) => {
       if (!famIdx.has(f)) famIdx.set(f, famIdx.size);
       return famIdx.get(f);
     };
     const mods = page.mods.map((m, i) => Object.assign({}, m, {
       i, fi: (m.f || []).map(famOf), val: firstValue(m.t),
+      unknownW: realWeights && m.src === 'normal' && m.w === 1,
     }));
 
     // Groups: tiers of one normal mod (same side + same stat text), plus the special mods that give it.
@@ -131,6 +136,7 @@
       g.tiers.forEach((m, n) => { m.tier = n + 1; m.group = g.key; });
       g.weight = g.tiers.reduce((s, m) => s + (m.lv <= ilvl ? m.w : 0), 0);
       g.maxLv = g.tiers.length ? g.tiers[0].lv : 0;
+      g.unknownW = g.tiers.some((m) => m.unknownW);
     }
 
     // Roll lists per side: normal mods available at this item level, highest level first.
@@ -198,7 +204,7 @@
    */
   function compileTargets(pool, targets) {
     const out = [];
-    const errors = [];
+    const errors = [], warnings = [];
     const sideCount = { P: 0, S: 0 };
     targets.forEach((t, id) => {
       const g = pool.groups.get(t.group);
@@ -227,6 +233,10 @@
           (g.tiers.length ? ` (needs ${Math.min(...g.tiers.filter((m) => accept[m.i]).map((m) => m.lv))})` : ''));
       }
       sideCount[g.g]++;
+      if (g.unknownW && !t.have) {
+        warnings.push(`poe2db has no real weight for "${g.text}" (it lists 1, as for most mods new or changed in 1.0): ` +
+          'the odds of rolling it are unknown, and the recipes treat it as almost impossible to roll.');
+      }
       // the mod placed on an owned item: the lowest tier asked for (or the first special one)
       const ref = g.tiers.length ? g.tiers.filter((m) => accept[m.i]).sort((a, b) => b.tier - a.tier)[0] : null;
       const ownedMod = ref ? ref.i : special[0];
@@ -252,7 +262,7 @@
       }
     }
     if (out.length && out.every((t) => t.have)) errors.push('Every mod is already on your item: nothing to craft');
-    return { targets: out, errors };
+    return { targets: out, errors, warnings };
   }
 
   // ---------- item ----------
@@ -425,6 +435,7 @@
       for (const i of item.mods) if (this.targetOf[i] >= 0) hits++;
       if (hits < v.keep) return false;
       if (v.fracTarget != null && !item.mods.some((i) => this.targetOf[i] === v.fracTarget)) return false;
+      if (v.need != null && !item.mods.some((i) => this.targetOf[i] === v.need)) return false;
       if (v.start === 'essence') {
         // the essence's mod has to fit (its family not on the item yet)
         const ess = this.pool.essences.get(v.essence);
@@ -523,6 +534,11 @@
     fix(item, side) {
       const v = this.v;
       if (v.fix === 'chaos' || v.fix === 'chaosSide') { this.chaos(item, side); return; }
+      if (v.fix === 'whittle') {
+        // only worth it when the mod it would take is junk; else a plain Annulment
+        const k = this.lowest(item);
+        if (k >= 0 && !this.isTarget(item.mods[k])) { this.whittle(item, k); return; }
+      }
       if (v.fix === 'annulSide') {
         this.use(OMEN.annul[side]);
         this.use(ANNUL);
@@ -531,6 +547,27 @@
       }
       this.use(ANNUL);
       this.removeRandom(item, null, false);
+    }
+
+    /** Index of the lowest-level mod a Chaos can take (ties: random), -1 if none. */
+    lowest(item) {
+      const mods = this.pool.mods;
+      let best = -1, lv = Infinity, ties = 0;
+      for (let k = 0; k < item.mods.length; k++) {
+        if (item.frac[k]) continue;
+        const l = mods[item.mods[k]].lv;
+        if (l < lv) { lv = l; best = k; ties = 1; } else if (l === lv && this.rng() * ++ties < 1) best = k;
+      }
+      return best;
+    }
+
+    /** Chaos Orb with Omen of Whittling: takes the lowest-level mod, adds a random one. */
+    whittle(item, k) {
+      const v = this.v;
+      this.use(OMEN.whittle);
+      this.use(TIER_NAMES.chaos[v.rareTier]);
+      item.removeAt(k);
+      this.addRandom(item, BOTH, TIER_MIN_LV.chaos[v.rareTier], 'chaos');
     }
 
     perfectEssence(item, t) {
@@ -616,13 +653,18 @@
      */
     fractureStage(item) {
       const v = this.v;
-      for (let guard = 0; item.count() < 4 && guard < 6; guard++) {
+      // 1.0: it needs 4 fracturable mods (desecrated ones don't count), and never works on an item that
+      // already has a fractured mod
+      if (item.frac.some((f) => f)) return false;
+      const fracturable = () => item.des.reduce((n, d) => n + (d ? 0 : 1), 0);
+      for (let guard = 0; fracturable() < 4 && guard < 6; guard++) {
         this.use(TIER_NAMES.exalt[0]);
         if (!this.addRandom(item, BOTH, 0, 'exalt')) return false;
       }
-      if (item.count() < 4) return false;
+      if (fracturable() < 4) return false;
       this.use(FRACTURE);
-      const k = Math.floor(this.rng() * item.count());
+      let r = Math.floor(this.rng() * fracturable()), k = 0;
+      for (; k < item.mods.length; k++) if (!item.des[k] && r-- === 0) break;
       const ok = this.targetOf[item.mods[k]] === v.fracTarget;
       this.hit('fracture', ok);
       if (!ok) return false;
@@ -829,14 +871,16 @@
     const rerollDims = [
       ['slots', [1, 2, 3, 4, 5].filter((k) => k <= 2 * pool.rareCap - 1)],
       ['rareTier', chaosTiers],
-      ['cap', [4000]],
+      // your own item: you keep rolling until it hits; from white bases a new base is cheaper past a point
+      ['cap', [owned ? 20000 : 4000]],
     ];
     if (owned) {
       const base = { start: 'owned', keep: 0, junk: Math.max(0, Math.min(6, opts.ownedJunk | 0)) };
       starts.push(Object.assign({}, base, { finish: 'exalt' }));
       if (rerollOk && nFrac) starts.push(Object.assign({}, base, { finish: 'reroll' }));
       // a wanted mod that isn't fractured yet: Fracturing Orb on your item (it's lost if it takes another mod)
-      if (has(FRACTURE) && pool.rareCap > 1) {
+      // (1.0: not on an item that already has a fractured mod)
+      if (has(FRACTURE) && pool.rareCap > 1 && !nFrac) {
         for (const t of targets) {
           if (t.have !== 'have') continue;
           starts.push(Object.assign({}, base, { finish: 'exalt', fracTarget: t.id }));
@@ -879,6 +923,7 @@
     const fixes = ['annul', 'chaos'].filter((f) => has(f === 'annul' ? ANNUL : TIER_NAMES.chaos[0]));
     if (om && has(OMEN.annul.P) && has(OMEN.annul.S)) fixes.push('annulSide');
     if (om && has(OMEN.erase.P) && has(OMEN.erase.S)) fixes.push('chaosSide');
+    if (om && has(OMEN.whittle) && has(TIER_NAMES.chaos[0])) fixes.push('whittle');
     const desT = targets.find((t) => !t.canRoll && t.desec.length);
     let bones = [null], des = [{}];
     if (desT) {
@@ -916,13 +961,23 @@
       crystOmens: om && has(OMEN.cryst.P) && has(OMEN.cryst.S),
     };
 
+    const odds = (t) => groupOdds(pool, t.group, t.minTier || 99, 0).any;
+    const hard = normal.slice().sort((a, b) => odds(a) - odds(b)).slice(0, 2);
+    // Hunt the hardest mod first on cheap magic bases (or Alchemy rolls), then go rare with it
+    if (!owned && !magicOnly && normal.length > 1) {
+      const t = hard[0];
+      for (const mt of tiersOk('transmute').slice(0, 2)) {
+        for (const aug of [false, true]) starts.push({ start: 'regal', magicTier: mt, keep: 1, aug, need: t.id });
+      }
+      if (has(ALCH)) starts.push({ start: 'alch', keep: 1, alchOmen: null, need: t.id });
+    }
+
     // Fracturing: make a rare with the hardest wanted mod, fracture it (1 in 4), then finish
     if (!owned && !magicOnly && has(FRACTURE) && targets.length > 1) {
-      const odds = (t) => groupOdds(pool, t.group, t.minTier || 99, 0).any;
-      const hard = normal.slice().sort((a, b) => odds(a) - odds(b)).slice(0, 2);
       for (const t of hard) {
         const others = targets.filter((o) => o.id !== t.id);
-        const finishes = ['exalt'].concat(others.every((o) => o.canRoll) && chaosTiers.length && has(ANNUL) ? ['reroll'] : []);
+        // Chaos rerolls only chase one mod well: with two or more left the Chaos keeps taking the first one back
+        const finishes = ['exalt'].concat(others.length === 1 && others.every((o) => o.canRoll) && chaosTiers.length && has(ANNUL) ? ['reroll'] : []);
         for (const finish of finishes) {
           if (has(ALCH)) starts.push({ start: 'alch', keep: 1, alchOmen: null, fracTarget: t.id, finish });
           for (const mt of tiersOk('transmute').slice(0, 2)) {
@@ -936,13 +991,13 @@
     const chaosStarts = [];
     if (!desT && !magicOnly && !owned && has(TIER_NAMES.chaos[0])) {
       for (const s of starts) {
-        if (s.start === 'alch' && s.keep <= 1 && s.fracTarget == null) chaosStarts.push(Object.assign({}, s, { chaosOnly: true }));
+        if (s.start === 'alch' && s.keep <= 1 && s.fracTarget == null && s.need == null) chaosStarts.push(Object.assign({}, s, { chaosOnly: true }));
       }
     }
     const chaosDims = [['fix', ['chaos'].concat(fixes.includes('chaosSide') ? ['chaosSide'] : [])], ['cap', [300]],
       ['sideOmens', [false]], ['rareTier', [0]], ['bone', [null]], ['des', [{}]], ['viaPerfect', [null]]];
     // your own item: keep going instead of starting over
-    const ownedDims = dims.map(([k, vals]) => (k === 'cap' ? [k, [1500]] : [k, vals]));
+    const ownedDims = dims.map(([k, vals]) => (k === 'cap' ? [k, [5000]] : [k, vals]));
     return { starts, chaosStarts, dims, chaosDims, rerollDims, ownedDims, fixed };
   }
 
@@ -978,7 +1033,7 @@
   }
 
   function startKey(v) {
-    return [v.start, v.magicTier, v.keep, v.aug, v.essence, v.alchOmen, v.fracTarget, v.junk].join('/');
+    return [v.start, v.magicTier, v.keep, v.aug, v.essence, v.alchOmen, v.fracTarget, v.junk, v.need].join('/');
   }
 
   /** Simulate `n` attempts of variant v. Cost per finished item = total spent / items finished. */
@@ -1017,7 +1072,10 @@
     for (const k in usedSum) used[k] = usedSum[k] / succ;
     // too many bases to go through by hand: not a recipe anyone would follow
     if (ctx.opts.maxBases && (used[BASE] || 0) > ctx.opts.maxBases) {
-      return { v, mean: Infinity, okRate: succ / n, keepP: start.p, n, tooManyBases: used[BASE] };
+      const r = { v, mean: Infinity, okRate: succ / n, keepP: start.p, n, tooManyBases: used[BASE], overMean: spent / succ };
+      // remember the cheapest of these: the page offers to allow more bases
+      if (!ctx.over || r.overMean < ctx.over.overMean) ctx.over = r;
+      return r;
     }
     // spread: resample whole crafts (attempts until one finishes)
     const crafts = [];
@@ -1034,11 +1092,13 @@
     return {
       v, mean: spent / succ, p50: crafts[300], p90: crafts[540], used, hits,
       keepP: start.p, startHits: start.hits, okRate: succ / n, n,
+      crafts: Float64Array.from(crafts), // sorted cost of 600 resampled whole crafts (profit odds)
     };
   }
 
   // recipes of one kind differ only in settings; results show the best of each kind
   const kindOf = (v) => v.start + (v.chaosOnly ? '-chaos' : '') + (v.fracTarget != null ? '-frac' + v.fracTarget : '') +
+    (v.need != null ? '-need' + v.need : '') +
     (v.finish === 'reroll' ? '-reroll' : '') + '-k' + v.keep + (v.essence ? '-' + v.essence : '');
 
   /**
@@ -1097,23 +1157,32 @@
       if (best.length >= 6) break;
     }
 
-    // B: tune the settings of each good start, one setting at a time (two passes)
+    // B: tune the settings of each good start, one setting at a time (two passes), on its own time budget.
+    // The best start first, all its settings; then the others take turns, a setting each, so a slow machine
+    // still tunes all of them.
     const tuned = [];
+    const tB = Date.now();
+    const maxDims = Math.max(0, ...best.map((x) => x.entry.dims.length));
+    const order = [];
     for (let pass = 0; pass < 2; pass++) {
-      for (let k = 0; k < best.length; k++) {
-        let cur = best[k];
-        for (const [dim, vals] of cur.entry.dims) {
-          for (const val of vals) {
-            if (Date.now() - t0 > budgetMs) break;
-            if (val === cur.v.set[dim]) continue;
-            const set = Object.assign({}, cur.v.set, { [dim]: val });
-            const r = evaluate(ctx, build(cur.entry.s, set, sp.fixed), screenN, cur.mean);
-            if (r && r.mean < cur.mean) cur = Object.assign(r, { entry: cur.entry });
-            await progress();
-          }
-        }
-        best[k] = cur;
+      if (pass === 0) for (let d = 0; d < maxDims; d++) order.push([0, d]);
+      for (let d = 0; d < maxDims; d++) for (let k = pass === 0 ? 1 : 0; k < best.length; k++) order.push([k, d]);
+    }
+    for (const [k, d] of order) {
+      if (Date.now() - tB > budgetMs) break;
+      let cur = best[k];
+      const dd = cur.entry.dims[d];
+      if (!dd) continue;
+      const [dim, vals] = dd;
+      for (const val of vals) {
+        if (Date.now() - tB > budgetMs) break;
+        if (val === cur.v.set[dim]) continue;
+        const set = Object.assign({}, cur.v.set, { [dim]: val });
+        const r = evaluate(ctx, build(cur.entry.s, set, sp.fixed), screenN, cur.mean);
+        if (r && r.mean < cur.mean) cur = Object.assign(r, { entry: cur.entry });
+        await progress();
       }
+      best[k] = cur;
     }
     tuned.push(...best);
     tuned.sort((a, b) => a.mean - b.mean);
@@ -1121,11 +1190,18 @@
     // C: the best of each kind, with many more attempts
     const out = [];
     for (const r of tuned.slice(0, 5)) {
-      const f = evaluate(ctx, r.v, opts.finalRuns || 3000);
+      // long crafts (thousands of Chaos each): fewer attempts, about the same simulated work
+      const work = Object.values(r.used || {}).reduce((a, b) => a + b, 0);
+      const runs = Math.max(500, Math.min(opts.finalRuns || 3000, Math.round(1.2e6 / Math.max(1, work))));
+      const f = evaluate(ctx, r.v, runs);
       if (f && isFinite(f.mean)) out.push(f);
       await progress();
     }
     out.sort((a, b) => a.mean - b.mean);
+    // a recipe over the base limit that costs far less: worth knowing about
+    if (ctx.over && (!out.length || ctx.over.overMean < out[0].mean * 0.5)) {
+      out.over = { bases: ctx.over.tooManyBases, mean: ctx.over.overMean, v: ctx.over.v };
+    }
     onProgress && onProgress(1);
     return out;
   }

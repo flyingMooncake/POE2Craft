@@ -47,6 +47,7 @@
     tab: 'P', filter: '', baseFilter: '', open: new Set(),
     view: 'bases', attr: '', variant: '', maxReq: null, unique: null,
     opts: { omens: true, greater: true, maxBases: 500 },
+    sell: null, // what a finished item sells for (div): recipes show the profit
     results: null, running: false, runId: 0,
   };
 
@@ -99,7 +100,7 @@
     history.replaceState(null, '', '#' + hash.toString());
     try {
       localStorage.setItem('p2c', JSON.stringify({
-        basePriceEx: S.basePriceEx, opts: S.opts, hash: hash.toString(),
+        basePriceEx: S.basePriceEx, opts: S.opts, hash: hash.toString(), sell: S.sell,
         filters: { attr: S.attr, variant: S.variant, maxReq: S.maxReq },
       }));
     } catch (_) { /* private mode */ }
@@ -109,6 +110,7 @@
     try { saved = JSON.parse(localStorage.getItem('p2c') || '{}'); } catch (_) { saved = {}; }
     if (saved.basePriceEx != null) S.basePriceEx = saved.basePriceEx;
     if (saved.opts) Object.assign(S.opts, saved.opts);
+    if (saved.sell > 0) S.sell = saved.sell;
     if (saved.filters) Object.assign(S, { attr: saved.filters.attr || '', variant: saved.filters.variant || '', maxReq: saved.filters.maxReq || null });
     const q = new URLSearchParams((location.hash || '').slice(1) || saved.hash || '');
     const b = q.get('b');
@@ -121,6 +123,10 @@
       if (S.maxReq && base.lv > S.maxReq) S.maxReq = null;
     }
     S.autoRun = q.get('run') === '1';
+    S.ideasOnLoad = q.get('ideas') === '1';
+    S.ideaOnLoad = q.get('idea');
+    if (parseFloat(q.get('sell')) > 0) S.sell = parseFloat(q.get('sell'));
+    if (parseInt(q.get('bases'), 10) > 0) S.opts.maxBases = parseInt(q.get('bases'), 10);
     if (q.get('i')) S.ilvl = Math.max(1, Math.min(100, parseInt(q.get('i'), 10) || 82));
     const t = q.get('t');
     if (t && base) S.targets = t.split(';;').filter(Boolean).map((x) => {
@@ -184,9 +190,22 @@
       e.target.value = S.opts.maxBases;
       S.results = null; saveState(); renderResults();
     });
+    $('opt-sell').value = S.sell || '';
+    $('opt-sell').addEventListener('change', (e) => {
+      const v = parseFloat(e.target.value);
+      S.sell = v > 0 ? v : null;
+      e.target.value = S.sell || '';
+      saveState(); renderResults();
+    });
     $('go').addEventListener('click', run);
+    $('ideas-btn').addEventListener('click', () => showIdeas($('ideas').hidden));
+    renderIdeas();
+    if (S.ideasOnLoad) showIdeas(true);
     renderAssumptions();
-    if (S.base) selectBase(S.base, true); else pickDefaultBase();
+    // #idea=<id> opens a craft idea (with &run=1: and prices it)
+    const idea = S.ideaOnLoad && (window.P2C_IDEAS || []).find((x) => x.id === S.ideaOnLoad && x.targets);
+    if (idea) loadIdea(idea, S.autoRun);
+    else if (S.base) selectBase(S.base, true); else pickDefaultBase();
   }
   document.addEventListener('DOMContentLoaded', init);
 
@@ -202,6 +221,69 @@
   function uniquesOf(cls) {
     return (P2C.index.uniques || []).filter((u) => u.cls === cls)
       .sort((a, b) => ((uniquePrice(b) || {}).d || 0) - ((uniquePrice(a) || {}).d || 0) || a.n.localeCompare(b.n));
+  }
+
+  // ---------- craft ideas ----------
+  function showIdeas(on) {
+    $('ideas').hidden = !on;
+    $('ideas-btn').classList.toggle('on', on);
+    $('ideas-btn').setAttribute('aria-expanded', on ? 'true' : 'false');
+    if (on) window.scrollTo({ top: 0 });
+  }
+
+  /** Text with [[Currency]] marks: the name, styled, with its poe.ninja price. */
+  function richText(str) {
+    const p = prices();
+    return str.split(/\[\[([^\]]+)\]\]/).map((part, k) => (k % 2
+      ? h('span', { class: 'cur', title: p[part] != null ? 'poe.ninja: ' + money(p[part]) : 'no poe.ninja price' }, part,
+        p[part] != null ? h('small', { class: 'px', text: ' ' + money(p[part]) }) : null)
+      : part));
+  }
+
+  function renderIdeas() {
+    const grid = $('ideas-grid');
+    grid.textContent = '';
+    for (const idea of window.P2C_IDEAS || []) {
+      const loadable = idea.cls && idea.targets && idea.targets.length;
+      const card = h('article', { class: 'idea' },
+        h('h3', { text: idea.title }),
+        h('div', { class: 'tags' }, idea.tags.map((t) => h('span', { class: 'tag', text: t }))),
+        h('p', null, richText(idea.blurb)),
+        h('ol', null, idea.steps.map((st) => h('li', null, richText(st)))),
+        idea.note ? h('p', { class: 'note' }, richText(idea.note)) : null,
+        idea.source ? h('p', { class: 'src' }, 'Source: ', h('a', { href: idea.source.url, target: '_blank', rel: 'noopener', text: idea.source.label }), idea.source.date ? ' · ' + idea.source.date : '') : null,
+        h('div', { class: 'btns' },
+          loadable ? h('button', { class: 'go small', onclick: () => loadIdea(idea, true), text: 'Load and find the recipe' }) : null,
+          loadable ? h('button', { class: 'btn-small', onclick: () => loadIdea(idea, false), text: 'Load only' }) : null,
+          !loadable && idea.cls ? h('button', { class: 'btn-small', onclick: () => loadIdea(idea, false), text: 'Show ' + pretty(idea.cls) + ' mods' }) : null));
+      grid.append(card);
+    }
+  }
+
+  function loadIdea(idea, runNow) {
+    const base = P2C.index.bases.find((b) => b.cls === idea.cls && b.n === idea.base) ||
+      basesOf(idea.cls).find((b) => !b.variant) || basesOf(idea.cls)[0];
+    if (!base) return;
+    Object.assign(S, { cls: idea.cls, attr: '', variant: '', maxReq: null, baseFilter: '', view: 'bases', unique: null });
+    $('class-select').value = S.cls;
+    $('base-filter').value = '';
+    if (idea.ilvl) { S.ilvl = idea.ilvl; $('ilvl').value = S.ilvl; }
+    S.targets = (idea.targets || []).map((t) => ({ group: t.group, minTier: t.tier || null, have: t.have || null }));
+    if (idea.owned) S.owned = Object.assign({}, idea.owned);
+    S.open.clear();
+    for (const t of S.targets) S.open.add(t.group);
+    if (S.targets.length) S.tab = modSide(S.targets.find((t) => !t.have) ? S.targets.find((t) => !t.have).group : S.targets[0].group);
+    S.autoRun = !!runNow && S.targets.length > 0;
+    S.results = null;
+    showIdeas(false);
+    renderBaseFilters();
+    const missing = S.targets.length;
+    selectBase(base, true).then(() => {
+      // a mod the data doesn't have any more: say so instead of dropping it quietly
+      if (S.targets.length < missing) {
+        $('targets').prepend(h('div', { class: 'err', text: 'Some mods of this idea aren\'t in the current poe2db data, so they were left out.' }));
+      }
+    });
   }
 
   // ---------- base filters ----------
@@ -298,8 +380,12 @@
         h('span', { class: 'nm', text: b.n }),
         h('span', { class: 'lv', text: 'lv ' + b.lv })));
     }
+    // bring the picked base into view inside the list only (scrollIntoView would move the whole page)
     const sel = box.querySelector('.sel');
-    if (sel && !S.baseFilter) sel.scrollIntoView({ block: 'nearest' });
+    if (sel && !S.baseFilter) {
+      const r = sel.getBoundingClientRect(), bx = box.getBoundingClientRect();
+      if (r.top < bx.top || r.bottom > bx.bottom) box.scrollTop += r.top - bx.top - (box.clientHeight - r.height) / 2;
+    }
   }
 
   function renderUniques() {
@@ -444,6 +530,7 @@
     head.append(h('span', { class: 'txt', text: g.text }));
     if (g.ess.length) head.append(h('span', { class: 'badge ess', title: g.ess.map((m) => m.ess).join(', '), text: 'essence' }));
     if (g.perfect.length) head.append(h('span', { class: 'badge ess', title: g.perfect.map((m) => m.ess).join(', '), text: 'perfect' }));
+    if (g.unknownW) head.append(h('span', { class: 'badge unk', title: 'poe2db lists weight 1 for this mod, as for most mods new or changed in 1.0: its real weight is unknown, so its odds here are not real.', text: 'weight ?' }));
     if (g.tiers.length) {
       const top = g.tiers.find((m) => m.lv <= pool.ilvl);
       const all = E.groupOdds(pool, g.key, 99, 0);
@@ -483,7 +570,7 @@
         h('td', null, 'T' + m.tier),
         h('td', { class: 't' }, h('div', { text: m.t }), h('div', { class: 'hint', text: m.n })),
         h('td', { class: 'num', text: m.lv }),
-        h('td', { class: 'num', text: m.w }),
+        h('td', { class: 'num', text: m.unknownW ? '?' : m.w, title: m.unknownW ? 'poe2db lists 1: unknown' : null }),
         h('td', { class: 'num', text: can && allW ? pct(cum / allW) + ' / ' + pct(cum / sideW) : 'needs ilvl ' + m.lv }),
         h('td', null, can ? h('button', { onclick: () => setTarget(g.key, m.tier), text: want && want.minTier === m.tier ? '✓' : 'want T' + m.tier + '+' }) : null)));
     }
@@ -577,12 +664,13 @@
         num('price', { min: 0, step: 'any' }), ' div and has ', num('junk', { min: 0, max: 5 }),
         ' other mods on it you don\'t want.'));
     }
-    const { errors } = E.compileTargets(S.pool, S.targets);
+    const { errors, warnings } = E.compileTargets(S.pool, S.targets);
     const nP = S.targets.filter((t) => modSide(t.group) === 'P').length;
     const nS = S.targets.filter((t) => modSide(t.group) === 'S').length;
     const most = S.pool.rareCap || 1;
     box.append(h('div', { class: 'slots', text: `Prefixes ${nP}/${most} · Suffixes ${nS}/${most}` + (S.pool.rareCap === 0 ? ' (magic only)' : '') }));
     for (const e of errors) box.append(h('div', { class: 'err', text: e }));
+    for (const w of warnings) box.append(h('div', { class: 'warn', text: w }));
     $('go').disabled = !S.targets.length || errors.length > 0 || S.running;
   }
 
@@ -622,12 +710,22 @@
     const r = S.results;
     if (!r) return;
     if (r.error) { box.append(h('p', { class: 'err', text: r.error })); return; }
+    const over = r.list.over;
+    const overHint = () => {
+      if (!over) return null;
+      const allow = Math.ceil(over.bases * 1.3 / 100) * 100;
+      return h('div', { class: 'over' },
+        `A recipe that goes through about ${count(over.bases)} white bases (more than your ${S.opts.maxBases}) costs roughly ${money(over.mean)}: ${recipeTitle(over.v, r.targets)}. `,
+        h('button', { class: 'btn-small', onclick: () => { S.opts.maxBases = allow; $('opt-bases').value = allow; saveState(); run(); }, text: `Allow ${count(allow)} bases and search again` }));
+    };
     if (!r.list.length) {
       box.append(h('p', { class: 'err', text: `No recipe finished within ${S.opts.maxBases} bases in the simulation: this combination is too unlikely (or needs currency poe.ninja has no price for). Allow more bases, a lower tier, or fewer mods.` }));
+      if (over) box.append(overHint());
       return;
     }
     box.append(h('p', { class: 'hint', text: `Simulated, not tried in game. Average of ${count(r.list[0].n)} simulated attempts per recipe, prices from poe.ninja.` }));
     // alternatives that cost 10x the best aren't worth reading
+    if (over) box.append(overHint());
     const shown = r.list.filter((x) => x.mean <= r.list[0].mean * 10).slice(0, 4);
     shown.forEach((res, k) => box.append(renderRecipe(res, r.targets, k === 0)));
   }
@@ -639,12 +737,18 @@
       annulSide: [cur(E.ANNUL), ' with ', cur(E.OMEN.annul.P), ' / ', cur(E.OMEN.annul.S), ' (only from that side)'],
       chaos: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' (swaps a random mod; if it takes a wanted one, keep going)'],
       chaosSide: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' with ', cur(E.OMEN.erase.P), ' / ', cur(E.OMEN.erase.S), ' (only swaps on that side)'],
+      whittle: [cur(E.TIER_NAMES.chaos[v.rareTier]), ' with ', cur(E.OMEN.whittle), ' (swaps the lowest-level mod, so higher-level wanted mods stay; plain ', cur(E.ANNUL), ' when the lowest one is a wanted mod)'],
     }[v.fix];
   }
 
-  function recipeTitle(v) {
+  function recipeTitle(v, targets) {
     const then = v.finish === 'reroll' ? 'Chaos rerolls' : 'Exalts';
     if (v.start === 'owned') return 'Your item, then ' + then;
+    const needT = v.need != null && targets ? targets.find((t) => t.id === v.need) : null;
+    if (needT) {
+      const name = S.pool.groups.get(needT.group).text.split('\n')[0];
+      return (v.start === 'alch' ? 'Alchemy until ' + name + ', then Exalts' : 'Transmute' + (v.aug ? ' + Augment' : '') + ' until ' + name + ', Regal, then Exalts');
+    }
     if (v.fracTarget != null) return (v.start === 'alch' ? 'Alchemy' : 'Transmute' + (v.aug ? ' + Augment' : '') + ', Regal') + ', Fracture, then ' + then;
     if (v.chaosOnly) return 'Alchemy, then Chaos spam';
     if (v.start === 'alch') return 'Alchemy' + (v.bone ? ', then desecrate' : ', then Exalts');
@@ -665,13 +769,14 @@
 
     const owned = v.start === 'owned';
     const fracT = v.fracTarget != null ? targets.find((t) => t.id === v.fracTarget) : null;
+    const needT = v.need != null ? targets.find((t) => t.id === v.need) : null;
     const needIlvl = Math.max(...targets.map((t) => t.needIlvl || 0));
     if (owned) {
       const have = targets.filter((t) => t.have);
       steps.push(h('li', null, `Start from your rare ${S.base.n} (item level ${S.ilvl}) with `,
         have.map((t) => tt(t) + tierTxt(t) + (t.have === 'frac' ? ' (fractured)' : '')).join(', '),
         S.owned.junk ? ` and ${S.owned.junk} other mod${S.owned.junk > 1 ? 's' : ''}` : '', `, counted at ${money(S.owned.price)}.`,
-        res.used[E.ITEM] > 1.02 ? h('span', { class: 'note', text: ` Some crafts ruin it: on average you need ${count(res.used[E.ITEM])} of them.` }) : null));
+        res.used[E.ITEM] > 1.06 ? h('span', { class: 'note', text: ` Some crafts ruin it: on average you need ${count(res.used[E.ITEM])} of them.` }) : null));
     } else {
       steps.push(h('li', null, `Get white ${S.base.n} bases with item level ${S.ilvl}` +
         (needIlvl && needIlvl < S.ilvl ? ` (${needIlvl}+ is enough for these tiers, but a lower item level changes the odds)` : '') +
@@ -688,10 +793,10 @@
       // nothing to start: the item is there
     } else if (v.start === 'alch') {
       steps.push(h('li', null, cur(E.ALCH), v.alchOmen ? [' with ', cur(E.OMEN.alch[v.alchOmen])] : null,
-        `: white → rare with 4 mods. ${keepList(v.keep, fracT ? [fracT] : normal)} `, h('span', { class: 'odds', text: v.keep ? oneIn(res.keepP) + ' bases' : '' })));
+        `: white → rare with 4 mods. ${keepList(v.keep, fracT ? [fracT] : needT ? [needT] : normal)} `, h('span', { class: 'odds', text: v.keep ? oneIn(res.keepP) + ' bases' : '' })));
     } else {
       const tn = E.TIER_NAMES.transmute[v.magicTier], an = E.TIER_NAMES.augment[v.magicTier];
-      const others = fracT ? [fracT] : v.start === 'essence' ? normal.filter((t) => t.id !== v.essTarget) : normal;
+      const others = fracT ? [fracT] : needT ? [needT] : v.start === 'essence' ? normal.filter((t) => t.id !== v.essTarget) : normal;
       steps.push(h('li', null, cur(tn), v.aug ? [' then ', cur(an)] : null,
         v.magicTier ? ` (they skip mods below level ${E.TIER_MIN_LV.transmute[v.magicTier]})` : '',
         `. ${keepList(v.keep, others)} `, h('span', { class: 'odds', text: v.keep ? oneIn(res.keepP) + ' bases' : '' })));
@@ -709,7 +814,7 @@
     const total = owned ? nHave + S.owned.junk : 4;
     if (fracT) {
       steps.push(h('li', null, total < 4 ? [cur(E.TIER_NAMES.exalt[0]), ' until it has 4 mods, then '] : null, cur(E.FRACTURE),
-        `: it fractures one random mod of the ${Math.max(4, total)}. You need it to take ${tt(fracT)}; if it takes another, ` +
+        `: it fractures one random mod of the ${Math.max(4, total)} (desecrated mods don't count). You need it to take ${tt(fracT)}; if it takes another, ` +
         (owned ? 'that item is done for this craft: get another one like it.' : 'start over with a new base.'),
         res.hits.fracture ? h('span', { class: 'odds', text: ' ' + oneIn(res.hits.fracture[1] / res.hits.fracture[0]) + ' gets it' }) : null));
     }
@@ -779,11 +884,23 @@
 
     return h('div', { class: 'recipe' + (best ? ' best' : '') },
       h('div', { class: 'recipe-head' },
-        h('span', { class: 'title', text: (best ? 'Cheapest: ' : '') + recipeTitle(v) }),
+        h('span', { class: 'title', text: (best ? 'Cheapest: ' : '') + recipeTitle(v, targets) }),
         h('span', { class: 'cost' }, '≈ ' + money(res.mean), h('small', { text: ' average' }))),
       h('div', { class: 'spread', text: `Half of crafts cost under ${money(res.p50)}, 9 in 10 under ${money(res.p90)}.` }),
+      profitLine(res),
       h('ol', null, steps),
       h('details', null, h('summary', null, 'Currency used per finished item'), tbl));
+  }
+
+  function profitLine(res) {
+    if (!S.sell) return null;
+    const gain = S.sell - res.mean;
+    let under = 0;
+    if (res.crafts) for (const c of res.crafts) if (c < S.sell) under++;
+    const share = res.crafts && res.crafts.length ? under / res.crafts.length : null;
+    return h('div', { class: 'profit ' + (gain >= 0 ? 'good' : 'bad') },
+      `Sells for ${money(S.sell)}: ${gain >= 0 ? 'profit' : 'loss'} of about ${money(Math.abs(gain))} per item on average`,
+      share != null ? `; ${pct(share)} of crafts cost less than that.` : '.');
   }
 
   function renderAssumptions() {
@@ -796,9 +913,12 @@
       'Desecrated mods have no public weights: equal weights are assumed, and a reveal shows 3 choices. Treat bone odds as a rough guide.',
       `Costs are averages over thousands of simulated crafts, using poe.ninja prices for ${m.league}. Currency poe.ninja doesn't price (some omens) isn't used.`,
       'The recipe search tries Transmute/Augment/Regal, essence and Alchemy starts, then Exalts with or without side omens, with Annulment or Chaos to make room, and picks the cheapest of each kind.',
-      'Fracturing Orb: the item needs 4 mods and one random mod gets fractured, so it takes the one you want 1 time in 4. Fractured mods are never removed by Annulment or Chaos, which makes Chaos rerolls next to them cheap.',
+      'Fracturing Orb (1.0 rules): the item needs 4 mods that can be fractured (desecrated ones don\'t count) and no fractured mod yet; one random mod gets fractured, so it takes the one you want 1 time in 4. Fractured mods are never removed by Annulment or Chaos, which makes Chaos rerolls next to them cheap.',
+      'Omen of Whittling: the next Chaos removes the mod with the lowest modifier level (not tier). Ties are taken as random and fractured mods as skipped: neither is confirmed.',
+      'poe2db lists weight 1 for about 60 mods, most of them new or changed in 1.0 (spell levels on staves and wands, minion levels on sceptres, cast speed on jewellery...). Their real weights are unknown: they show "weight ?" and the recipes treat them as almost impossible to roll.',
+      'The search also hunts the hardest mod first: Transmute/Augment or Alchemy until it shows up, then the rest. White bases count toward the "at most N bases" limit; when a cheaper recipe needs more, the result says so.',
       'Mark mods as "On my item" or "Fractured on my item" to start from an item you have or buy: give its price and how many other mods it has.',
-      'Not modelled: Homogenising, Catalysing and Whittling omens, Bloodvials, Recombinators.',
+      'Not modelled: Catalysing and Homogenising omens (no published numbers; Homogenising no longer drops), Forgemarks and Bloodvials (1.0 Reforging Bench), Sanctification, Recombinators. Omen of Greater Exaltation is never cheaper than two Exalted Orbs at today\'s prices.',
     ];
     const ul = $('assumptions');
     for (const t of items) ul.append(h('li', { text: t }));

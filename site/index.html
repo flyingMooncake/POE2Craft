@@ -14,8 +14,17 @@
       <span class="logo">POE2<b>Craft</b></span>
       <span class="tagline">mods, odds and crafting recipes for Path of Exile 2</span>
     </div>
+    <button class="ideas-btn" id="ideas-btn" aria-expanded="false">Craft ideas</button>
     <div class="meta" id="meta"></div>
   </header>
+
+  <section class="ideas" id="ideas" hidden aria-label="Craft ideas">
+    <div class="ideas-head">
+      <h2>Craft ideas</h2>
+      <p class="hint">Known methods from community guides for 1.0. "Load" puts the item and the mods in the calculator; the costs it shows are simulated from poe2db weights and today's poe.ninja prices, not tested in game. Prices and sale values quoted by a guide can be from an older league.</p>
+    </div>
+    <div class="ideas-grid" id="ideas-grid"></div>
+  </section>
 
   <main class="layout">
     <section class="panel" id="item-panel" aria-label="Item">
@@ -60,6 +69,7 @@
         <label><input type="checkbox" id="opt-omens" checked> Use omens</label>
         <label><input type="checkbox" id="opt-greater" checked> Use Greater / Perfect orbs</label>
         <label>At most <input type="number" id="opt-bases" min="1" step="50" value="500" class="small"> bases</label>
+        <label title="What a finished item sells for: each recipe then shows the profit">Sells for <input type="number" id="opt-sell" min="0" step="any" placeholder="?" class="small"> div</label>
       </div>
       <button id="go" class="go" disabled>Find the cheapest recipe</button>
       <div class="progress" id="progress" hidden><div></div></div>
@@ -78,6 +88,7 @@
   </footer>
 
   <script src="js/engine.js"></script>
+  <script src="js/ideas.js"></script>
   <script src="js/app.js"></script>
   <script src="data/index.js"></script>
 </body>

@@ -5,16 +5,18 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
 ## What it does
 
 - **Bases and mods for every equipment class**, taken from [poe2db](https://poe2db.tw/us/Modifiers): prefixes, suffixes, desecrated mods (Amanamu, Kurgal, Ulaman), essences, Perfect essences and alloys, corruption enchants and Bloodmarks.
+- **Craft ideas:** known 1.0 methods from community guides (fracture sniping, Chaos on a fractured +3 amulet, the fractured-Spirit +3 amulet finish, +2 minion helmets, 35% movement speed boots, Perfect Exalt fishing, Forgemarks, the Sanctify gamble), with their sources and today's prices of every currency they use. One click loads the item and mods into the calculator and prices the craft.
 - **Filters** for bases (attribute type, Normal/Runeforged/Runemastered, required level) and a list of each class's uniques, with their mods and poe.ninja price.
 - **Odds:** each tier's weight, and the chance that one Exalted Orb hits it, on any side or with a Sinistral/Dextral Exaltation omen. Item level and the Greater/Perfect orbs' minimum modifier level are taken into account.
 - **Recipes:** pick up to 3 prefixes and 3 suffixes, each with the lowest tier you'd accept. The search tries these starts:
   - Transmute (+ Augment) then Regal;
   - an essence;
   - Alchemy (with Sinistral/Dextral Alchemy omens);
-  - Fracturing Orb: a rare with the hardest mod plus 3 others, fractured (1 in 4 takes the right mod);
+  - hunting the hardest mod first: Transmute/Augment or Alchemy until it shows up, then the rest;
+  - Fracturing Orb: a rare with the hardest mod plus 3 others, fractured (1 in 4 takes the right mod; 1.0 rules: desecrated mods don't count, and an item that already has a fractured mod can't be fractured);
   - an item you already have or buy: mark mods as "On my item" or "Fractured on my item", give its price and how many other mods it has.
   
-  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens. Next to fractured mods the search also tries Chaos rerolls: Annul or Exalt to a set number of other mods, then Chaos until everything is there.
+  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens, or Chaos with Omen of Whittling) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens. Next to fractured mods the search also tries Chaos rerolls: Annul or Exalt to a set number of other mods, then Chaos until everything is there.
   
   For each recipe you get:
   - the steps;
@@ -22,18 +24,22 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
   - the chances;
   - the average, median and 90th-percentile cost;
   - how many bases you'll go through;
-  - every currency used per finished item.
+  - every currency used per finished item;
+  - the profit, if you give what the item sells for.
+
+  When a much cheaper recipe needs more white bases than your limit, the page says so and offers to search again with more.
 
 It's a simulation, not a promise: read **How this is worked out** on the page before spending big. In short:
 - Desecrated mods have no public weights, so they are assumed equal.
 - Flask and charm pages on poe2db have no weights either.
-- Homogenising, Catalysing and Whittling omens, Bloodvials and Recombinators aren't modelled.
+- poe2db lists weight 1 for about 60 mods, most of them new or changed in 1.0 (spell levels on staves and wands, minion levels on sceptres, cast speed on jewellery...). Their real weight is unknown: the page marks them "weight ?".
+- Homogenising and Catalysing omens, Forgemarks, Bloodvials, Sanctification and Recombinators aren't modelled.
 
 ## Use it
 
 Open `site/index.html` in a browser. It works straight from the disk; no server is needed.
 
-Links keep the base, item level and wanted mods, so you can share a craft. Add `&run=1` to a link to start the search when the page opens.
+Links keep the base, item level and wanted mods, so you can share a craft. Add `&run=1` to a link to start the search when the page opens, `&bases=N` to set the white base limit and `&sell=N` for the sale price in div. `#ideas=1` opens the craft ideas; `#idea=frac-snipe&run=1` loads one idea (ids in `site/js/ideas.js`) and prices it.
 
 ## Refresh the data
 
@@ -63,6 +69,7 @@ This prints the odds for each wanted mod and the best recipes, with the currency
 |---|---|
 | `site/index.html`, `site/css/`, `site/js/app.js` | the page |
 | `site/js/engine.js` | mod pools, odds, crafting simulation and recipe search (also runs in node) |
+| `site/js/ideas.js` | the craft ideas: steps, sources, and the mods each one loads |
 | `site/data/index.js` | bases, mod pages, prices |
 | `site/data/mods/<page>.js` | one poe2db modifier page each (e.g. `Body_Armours_int`) |
 | `tools/fetch.py` | data download |
