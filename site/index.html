@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>POE2Craft: Path of Exile 2 crafting odds and recipes</title>
+  <meta name="description" content="Mods, tiers and weights for every Path of Exile 2 base, and the cheapest way to craft the item you want.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171410'/%3E%3Cpath d='M7 20h18l-3 5H10z' fill='%23c9a45c'/%3E%3Cpath d='M9 12h14v6H9z' fill='%23e8d3a2'/%3E%3Cpath d='M16 4l2 6h-4z' fill='%23c9a45c'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo">POE2<b>Craft</b></span>
+      <span class="tagline">mods, odds and crafting recipes for Path of Exile 2</span>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <main class="layout">
+    <section class="panel" id="item-panel" aria-label="Item">
+      <h2>1 · Base</h2>
+      <label class="field">
+        <span>Item class</span>
+        <select id="class-select"></select>
+      </label>
+      <label class="field">
+        <span>Find a base</span>
+        <input id="base-filter" type="search" placeholder="Name…" autocomplete="off">
+      </label>
+      <div class="base-list" id="base-list"></div>
+      <div id="base-card"></div>
+      <div class="row2">
+        <label class="field">
+          <span>Item level</span>
+          <input id="ilvl" type="number" min="1" max="100" value="82">
+        </label>
+        <label class="field">
+          <span>White base price (ex)</span>
+          <input id="base-price" type="number" min="0" step="0.1" value="1">
+        </label>
+      </div>
+      <p class="hint" id="ilvl-hint"></p>
+    </section>
+
+    <section class="panel" id="mods-panel" aria-label="Modifiers">
+      <h2>2 · Mods <span class="sub" id="mods-title"></span></h2>
+      <div class="tabs" id="mod-tabs" role="tablist"></div>
+      <input id="mod-filter" type="search" placeholder="Filter mods…" autocomplete="off">
+      <p class="hint" id="mods-hint"></p>
+      <div id="mod-list" class="mod-list"></div>
+    </section>
+
+    <section class="panel" id="recipe-panel" aria-label="Recipe">
+      <h2>3 · What you want</h2>
+      <div id="targets"></div>
+      <div class="opts">
+        <label><input type="checkbox" id="opt-omens" checked> Use omens</label>
+        <label><input type="checkbox" id="opt-greater" checked> Use Greater / Perfect orbs</label>
+        <label>At most <input type="number" id="opt-bases" min="1" step="50" value="500" class="small"> bases</label>
+      </div>
+      <button id="go" class="go" disabled>Find the cheapest recipe</button>
+      <div class="progress" id="progress" hidden><div></div></div>
+      <div id="results"></div>
+      <details class="how">
+        <summary>How this is worked out (read before spending big)</summary>
+        <ul id="assumptions"></ul>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    POE2Craft · mod data from <a href="https://poe2db.tw/us/Modifiers" rel="noopener">poe2db.tw</a>,
+    prices from <a href="https://poe.ninja/poe2/economy" rel="noopener">poe.ninja</a> ·
+    not affiliated with Grinding Gear Games
+  </footer>
+
+  <script src="js/engine.js"></script>
+  <script src="js/app.js"></script>
+  <script src="data/index.js"></script>
+</body>
+</html>

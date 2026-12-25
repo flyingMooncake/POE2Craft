@@ -1,0 +1,43 @@
+name: Publish site
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'     # daily: mods from poe2db + prices
+    - cron: '47 */6 * * *'   # every 6 hours: prices from poe.ninja
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Refresh data
+        run: |
+          if [ "${{ github.event.schedule }}" = "17 5 * * *" ]; then
+            python3 -I tools/fetch.py || echo "::warning::poe2db refresh failed, publishing the committed data"
+          else
+            python3 -I tools/fetch.py --prices-only || echo "::warning::price refresh failed, publishing the committed prices"
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

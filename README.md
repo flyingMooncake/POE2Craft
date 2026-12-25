@@ -1,0 +1,68 @@
+# POE2Craft
+
+A website for Path of Exile 2 crafting. Pick a base and it shows every mod that base can roll: tiers, levels, weights, and the chance per Exalted Orb. Pick the mods you want and it simulates thousands of crafts to find the cheapest recipe, with the chance of each step and the expected cost at current poe.ninja prices.
+
+## What it does
+
+- **Bases and mods for every equipment class**, taken from [poe2db](https://poe2db.tw/us/Modifiers): prefixes, suffixes, desecrated mods (Amanamu, Kurgal, Ulaman), essences, Perfect essences and alloys, corruption enchants and Bloodmarks.
+- **Odds:** each tier's weight, and the chance that one Exalted Orb hits it, on any side or with a Sinistral/Dextral Exaltation omen. Item level and the Greater/Perfect orbs' minimum modifier level are taken into account.
+- **Recipes:** pick up to 3 prefixes and 3 suffixes, each with the lowest tier you'd accept. The search tries these starts:
+  - Transmute (+ Augment) then Regal;
+  - an essence;
+  - Alchemy (with Sinistral/Dextral Alchemy omens).
+  
+  Each start is followed by Exalts (normal, Greater or Perfect; with or without side omens), with Annulment or Chaos (with or without side omens) to make room. Perfect essences and Abyss bones are added for the mods that need them: Necromancy, faction, Abyssal Echoes and Light omens.
+  
+  For each recipe you get:
+  - the steps;
+  - the keep/restart rules;
+  - the chances;
+  - the average, median and 90th-percentile cost;
+  - how many bases you'll go through;
+  - every currency used per finished item.
+
+It's a simulation, not a promise: read **How this is worked out** on the page before spending big. In short:
+- Desecrated mods have no public weights, so they are assumed equal.
+- Flask and charm pages on poe2db have no weights either.
+- Fracturing Orbs, Homogenising and Catalysing omens, and Bloodvials aren't modelled.
+
+## Use it
+
+Open `site/index.html` in a browser. It works straight from the disk; no server is needed.
+
+Links keep the base, item level and wanted mods, so you can share a craft. Add `&run=1` to a link to start the search when the page opens.
+
+## Refresh the data
+
+The data is in `site/data/` (generated, committed so the site works anywhere):
+
+```sh
+python3 -I tools/fetch.py                 # mods + bases from poe2db, prices from poe.ninja (~2 min)
+python3 -I tools/fetch.py --prices-only   # prices only (a few seconds)
+python3 -I tools/fetch.py --league "Conquerors of Wraeclast"
+```
+
+Raw pages are cached in `cache/raw/` for 20 hours; `--refresh` ignores the cache.
+
+On GitHub, `.github/workflows/pages.yml` publishes `site/` to GitHub Pages on every push. It refreshes the prices every 6 hours, and the mods once a day. To turn it on, go to Settings → Pages and set Source to "GitHub Actions".
+
+## Check the engine
+
+```sh
+node tools/test-engine.js Amulets 82 "S|+# to Level of all Minion Skills@1" "P|+# to maximum Life@2"
+```
+
+This prints the odds for each wanted mod and the best recipes, with the currency they use.
+
+## Files
+
+| Path | What |
+|---|---|
+| `site/index.html`, `site/css/`, `site/js/app.js` | the page |
+| `site/js/engine.js` | mod pools, odds, crafting simulation and recipe search (also runs in node) |
+| `site/data/index.js` | bases, mod pages, prices |
+| `site/data/mods/<page>.js` | one poe2db modifier page each (e.g. `Body_Armours_int`) |
+| `tools/fetch.py` | data download |
+| `tools/test-engine.js` | command-line check of the engine |
+
+Not affiliated with Grinding Gear Games. Mod data © their owners, via poe2db.tw; prices via poe.ninja.
