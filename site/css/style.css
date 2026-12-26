@@ -223,3 +223,20 @@ footer { color: var(--dim); font-size: 12px; text-align: center; padding: 14px; 
 .recipe .order { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); line-height: 1.6; }
 .recipe .order .lbl { color: var(--dim); }
 .recipe .order b { color: var(--gold2); font-weight: 600; }
+
+/* buy a base instead */
+.buy { margin: 0 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); padding: 8px 12px; font-size: 13px; }
+.buy h4 { margin: 0 0 4px; color: var(--gold2); font-size: 13px; }
+.buy .hint { margin: 4px 0; }
+.buy-row { border-top: 1px solid #262218; padding: 7px 0; line-height: 1.5; }
+.buy-row.muted { opacity: 0.65; }
+.buy-title b, .buy .good { color: var(--good); }
+.buy .bad { color: var(--bad, #d77); }
+.buy-ctl { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 4px; }
+.buy-ctl a { color: var(--gold2); }
+.buy-ctl .verdict.good { color: var(--good); font-weight: 600; }
+.buy-ctl .verdict.bad { color: var(--bad, #d77); }
+.buy-recipe { margin-top: 8px; }
+.buy-ctl label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.buy-ctl input.small { width: 72px; padding: 3px 6px; display: inline-block; }
+.buy .hint select.small { width: auto; display: inline-block; padding: 1px 4px; margin: 0 2px; }

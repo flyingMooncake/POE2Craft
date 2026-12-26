@@ -48,6 +48,8 @@
     view: 'bases', attr: '', variant: '', maxReq: null, unique: null,
     opts: { omens: true, greater: true, maxBases: 500 },
     sell: null, // what a finished item sells for (div): recipes show the profit
+    buy: {}, // price you'd pay for a base that already has a mod: "group@tier!f" -> div
+    buyJunk: 3, buyRun: 0, // other mods on the bought rare
     results: null, running: false, runId: 0,
   };
 
@@ -100,7 +102,7 @@
     history.replaceState(null, '', '#' + hash.toString());
     try {
       localStorage.setItem('p2c', JSON.stringify({
-        basePriceEx: S.basePriceEx, opts: S.opts, hash: hash.toString(), sell: S.sell,
+        basePriceEx: S.basePriceEx, opts: S.opts, hash: hash.toString(), sell: S.sell, buy: S.buy, buyJunk: S.buyJunk,
         filters: { attr: S.attr, variant: S.variant, maxReq: S.maxReq },
       }));
     } catch (_) { /* private mode */ }
@@ -110,6 +112,8 @@
     try { saved = JSON.parse(localStorage.getItem('p2c') || '{}'); } catch (_) { saved = {}; }
     if (saved.basePriceEx != null) S.basePriceEx = saved.basePriceEx;
     if (saved.opts) Object.assign(S.opts, saved.opts);
+    if (saved.buy && typeof saved.buy === 'object') S.buy = saved.buy;
+    if (saved.buyJunk != null) S.buyJunk = Math.max(0, Math.min(5, saved.buyJunk | 0));
     if (saved.sell > 0) S.sell = saved.sell;
     if (saved.filters) Object.assign(S, { attr: saved.filters.attr || '', variant: saved.filters.variant || '', maxReq: saved.filters.maxReq || null });
     const q = new URLSearchParams((location.hash || '').slice(1) || saved.hash || '');
@@ -802,6 +806,165 @@
     $('go').textContent = 'Find the cheapest recipe';
     renderTargets();
     renderResults();
+    if (id === S.runId && S.results && S.results.list && S.results.list.length) buyAnalysis(S.results, id);
+  }
+
+  // ---------- buy a base that already has the hard mod, instead of crafting it ----------
+  async function buyAnalysis(r, id) {
+    const run = ++S.buyRun;
+    if (S.targets.some((t) => t.have) || r.targets.length < 2) return;
+    const normal = r.targets.filter((t) => t.canRoll);
+    if (!normal.length || S.pool.rareCap < 2) return;
+    const odds = (t) => E.groupOdds(S.pool, t.group, t.minTier || 99, 0).any;
+    const hard = normal.slice().sort((a, b) => odds(a) - odds(b)).slice(0, 2);
+    const plan = [];
+    hard.forEach((t, k) => { plan.push({ t, frac: true }); if (k === 0) plan.push({ t, frac: false }); });
+    r.buy = { pending: plan.length, rows: [], junk: S.buyJunk };
+    renderBuy();
+    for (const pl of plan) {
+      const spec = S.targets.map((x) => (x.group === pl.t.group ? Object.assign({}, x, { have: pl.frac ? 'frac' : 'have' }) : x));
+      const comp = E.compileTargets(S.pool, spec);
+      let list = [];
+      if (!comp.errors.length) {
+        try {
+          list = await E.search(S.pool, comp.targets, prices(), {
+            omens: S.opts.omens, greater: S.opts.greater, maxBases: S.opts.maxBases, baseCost: S.basePriceEx / exPerDiv(),
+            itemCost: 0, ownedJunk: r.buy.junk, budgetMs: 900, finalRuns: 1200,
+          }, null);
+        } catch (ex) { console.error(ex); }
+      }
+      if (id !== S.runId || S.results !== r || run !== S.buyRun) return;
+      r.buy.pending--;
+      if (list.length) r.buy.rows.push({ t: pl.t, frac: pl.frac, list, targets: comp.targets, key: pl.t.group + '@' + (pl.t.minTier || '') + (pl.frac ? '!f' : '!h') });
+      renderBuy();
+    }
+  }
+
+  /** Cheapest finish (and which recipe) when the bought item costs `price` div. */
+  function buyTotal(row, price) {
+    let best = null;
+    for (const res of row.list) {
+      const items = res.used[E.ITEM] || 1;
+      const total = res.mean + items * (price || 0);
+      if (!best || total < best.total) best = { res, items, total };
+    }
+    return best;
+  }
+  function breakEven(row, craft) {
+    let be = -Infinity;
+    for (const res of row.list) be = Math.max(be, (craft - res.mean) / (res.used[E.ITEM] || 1));
+    return be;
+  }
+
+  // trade site search (opens pre-filled; prices aren't read: the trade API doesn't allow other sites)
+  const TRADE_CAT = {
+    Claws: 'weapon.claw', Daggers: 'weapon.dagger', Wands: 'weapon.wand', One_Hand_Swords: 'weapon.onesword', One_Hand_Axes: 'weapon.oneaxe',
+    One_Hand_Maces: 'weapon.onemace', Sceptres: 'weapon.sceptre', Spears: 'weapon.spear', Flails: 'weapon.flail', Bows: 'weapon.bow',
+    Staves: 'weapon.staff', Two_Hand_Swords: 'weapon.twosword', Two_Hand_Axes: 'weapon.twoaxe', Two_Hand_Maces: 'weapon.twomace',
+    Quarterstaves: 'weapon.warstaff', Crossbows: 'weapon.crossbow', Traps: 'weapon.trap', Talismans: 'weapon.talisman', Quivers: 'armour.quiver',
+    Tower_Shields: 'armour.towershield', Targes: 'armour.targe', Bucklers: 'armour.buckler', Crest_Shields: 'armour.crestshield', Foci: 'armour.focus',
+    Gloves: 'armour.gloves', Boots: 'armour.boots', Body_Armours: 'armour.chest', Helmets: 'armour.helmet', Amulets: 'accessory.amulet',
+    Rings: 'accessory.ring', Belts: 'accessory.belt', Jewels: 'jewel', Life_Flasks: 'flask.life', Mana_Flasks: 'flask.mana', Charms: 'flask.charm',
+  };
+  const tradeKey = (line) => line.replace(/\+(?=#)/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  /** Lowest value of one line of a tier ("Adds (26-39) to (44-66)": the trade site uses the average, 35). */
+  function lineMin(line) {
+    const vals = [];
+    const re = /\((-?[\d.]+)-(-?[\d.]+)\)|(-?\d+(?:\.\d+)?)/g;
+    let m;
+    while ((m = re.exec(line))) vals.push(m[1] != null ? Math.min(parseFloat(m[1]), parseFloat(m[2])) : parseFloat(m[3]));
+    if (!vals.length) return null;
+    return vals.length >= 2 && /Adds .* to /.test(line) ? (vals[0] + vals[1]) / 2 : vals[0];
+  }
+  function tradeUrl(t, frac, base, minIlvl) {
+    const T = P2C.index.trade;
+    if (!T || !T.stats) return null;
+    const g = S.pool.groups.get(t.group);
+    const ref = t.minTier ? g.tiers[Math.min(t.minTier, g.tiers.length) - 1] : null;
+    const lines = g.text.split('\n'), vals = ref ? ref.t.split('\n') : [];
+    const stats = [];
+    for (let k = 0; k < lines.length; k++) {
+      const ent = T.stats[tradeKey(lines[k])];
+      const ids = ent && (frac ? ent.f : ent.e);
+      if (!ids || !ids.length) return null;
+      const min = vals[k] != null ? lineMin(vals[k]) : null;
+      const value = min != null ? { min } : {};
+      stats.push({ type: 'count', value: { min: 1 }, filters: ids.map((id) => ({ id: (frac ? 'fractured.' : 'explicit.') + id, value })) });
+    }
+    const tf = { rarity: { option: 'nonunique' } };
+    if (minIlvl) tf.ilvl = { min: minIlvl };
+    if (!base) tf.category = { option: TRADE_CAT[S.cls] };
+    const query = { status: { option: 'online' }, stats, filters: { type_filters: { filters: tf } } };
+    if (base) query.type = base;
+    const league = T.league || P2C.index.meta.league;
+    return 'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league) + '?q=' +
+      encodeURIComponent(JSON.stringify({ query, sort: { price: 'asc' } }));
+  }
+
+  function renderBuy() {
+    const box = $('buy-box');
+    const r = S.results;
+    if (!box || !r || !r.buy) return;
+    box.textContent = '';
+    const craft = r.list[0].mean;
+    const tt = (t) => S.pool.groups.get(t.group).text.split('\n')[0] + (t.minTier ? (t.minTier === 1 ? ' (T1)' : ` (T${t.minTier}+)`) : '');
+    const rows = r.buy.rows.map((row) => ({ row, be: breakEven(row, craft) })).sort((a, b) => b.be - a.be);
+    const junkSel = h('select', { class: 'small' }, [0, 1, 2, 3, 4, 5].map((n) => h('option', { value: n, selected: n === r.buy.junk, text: String(n) })));
+    junkSel.addEventListener('change', () => { S.buyJunk = +junkSel.value; saveState(); buyAnalysis(r, S.runId); });
+    const wrap = h('div', { class: 'buy' }, h('h4', { text: 'Buy a base that already has the hard mod?' }),
+      h('p', { class: 'hint' }, `The cheapest craft from white is ${money(craft)}. Below: what finishing costs from a bought rare ${S.base.n} with one of your mods and `,
+        junkSel, ` other mods, and the most it's worth paying. Look up the price on trade and type it in.`));
+    for (const { row, be } of rows) {
+      const price = S.buy[row.key];
+      const best = buyTotal(row, price);
+      const others = row.targets.filter((t) => !t.have);
+      const minIlvl = Math.max(0, ...others.map((t) => t.needIlvl || 0));
+      const out = h('span', { class: 'verdict' });
+      const showVerdict = () => {
+        const p2 = S.buy[row.key];
+        out.textContent = '';
+        if (p2 == null) return;
+        const b2 = buyTotal(row, p2);
+        out.className = 'verdict ' + (b2.total < craft ? 'good' : 'bad');
+        out.textContent = `Total ${money(b2.total)}: ` + (b2.total < craft ? `${money(craft - b2.total)} cheaper than crafting it all.` : `crafting from white is ${money(b2.total - craft)} cheaper.`);
+      };
+      const inp = h('input', { type: 'number', class: 'small', min: 0, step: 'any', placeholder: '?', value: price != null ? price : null });
+      inp.addEventListener('input', () => {
+        const v = parseFloat(inp.value);
+        if (inp.value === '' || !isFinite(v) || v < 0) delete S.buy[row.key]; else S.buy[row.key] = v;
+        saveState();
+        showVerdict();
+      });
+      const recipeBox = h('div', { class: 'buy-recipe', hidden: true });
+      const links = [tradeUrl(row.t, row.frac, S.base.n, minIlvl), tradeUrl(row.t, row.frac, null, minIlvl)];
+      const name = row.frac ? 'fractured ' + tt(row.t) : tt(row.t);
+      const el = h('div', { class: 'buy-row' + (be > 0 ? '' : ' muted') },
+        h('div', { class: 'buy-title' }, 'Buy one with ', h('b', { text: name }),
+          row.frac ? '' : ' (not fractured: the recipe may fracture it)'),
+        h('div', null, `Then ${recipeTitle(best.res.v, row.targets).replace(/^Your item, then /, '')}: about ${money(best.res.mean)} to finish` +
+          (best.items > 1.06 ? `, using about ${count(best.items)} such items (the ones the Fracturing Orb misses are lost)` : '') + '. ',
+          be > 0 ? h('span', null, 'Worth it if it costs less than ', h('b', { class: 'good', text: money(be) }), '.')
+            : h('span', { class: 'bad', text: 'Not worth it even for free: finishing it costs more than crafting it all.' })),
+        h('div', { class: 'buy-ctl' },
+          h('label', null, 'Price on trade ', inp, ' div'), out,
+          links[0] ? h('a', { href: links[0], target: '_blank', rel: 'noopener', text: 'Trade: ' + S.base.n }) : null,
+          links[1] ? h('a', { href: links[1], target: '_blank', rel: 'noopener', text: 'any ' + pretty(S.cls).replace(/s$/, '').toLowerCase() }) : null,
+          h('button', { class: 'btn-small', onclick: () => {
+            recipeBox.hidden = !recipeBox.hidden;
+            if (!recipeBox.hidden) {
+              recipeBox.textContent = '';
+              const b3 = buyTotal(row, S.buy[row.key]);
+              recipeBox.append(renderRecipe(b3.res, row.targets, false, { price: S.buy[row.key], junk: r.buy.junk }));
+            }
+          }, text: 'Show the recipe' })),
+        recipeBox);
+      showVerdict();
+      wrap.append(el);
+    }
+    if (r.buy.pending > 0) wrap.append(h('p', { class: 'hint', text: `Checking what buying would save… (${r.buy.pending} left)` }));
+    else if (!rows.length) wrap.append(h('p', { class: 'hint', text: 'No buy option finished in the simulation.' }));
+    if (!P2C.index.trade) wrap.append(h('p', { class: 'hint', text: 'Trade links need the trade stat list, not in this data yet.' }));
+    box.append(wrap);
   }
 
   function renderResults() {
@@ -827,7 +990,11 @@
     // alternatives that cost 10x the best aren't worth reading
     if (over) box.append(overHint());
     const shown = r.list.filter((x) => x.mean <= r.list[0].mean * 10).slice(0, 4);
-    shown.forEach((res, k) => box.append(renderRecipe(res, r.targets, k === 0)));
+    shown.forEach((res, k) => {
+      box.append(renderRecipe(res, r.targets, k === 0));
+      if (k === 0) box.append(h('div', { id: 'buy-box' }));
+    });
+    renderBuy();
   }
 
   function fixTxt(v) {
@@ -873,8 +1040,9 @@
     return 'Transmute' + (v.aug ? ' + Augment' : '') + ', Regal, then Exalts';
   }
 
-  function renderRecipe(res, targets, best) {
+  function renderRecipe(res, targets, best, buy) {
     const v = res.v;
+    const own = buy ? { price: buy.price || 0, junk: buy.junk } : S.owned;
     const p = prices();
     const tt = (t) => S.pool.groups.get(t.group).text.split('\n')[0];
     const tierTxt = (t) => (t.minTier ? (t.minTier === 1 ? ' (T1)' : ` (T${t.minTier}+)`) : '');
@@ -890,9 +1058,11 @@
     const needIlvl = Math.max(...targets.map((t) => t.needIlvl || 0));
     if (owned) {
       const have = targets.filter((t) => t.have);
-      steps.push(h('li', null, `Start from your rare ${S.base.n} (item level ${S.ilvl}) with `,
+      const needOthers = Math.max(0, ...targets.filter((t) => !t.have).map((t) => t.needIlvl || 0));
+      steps.push(h('li', null, buy ? `Buy a rare ${S.base.n} (item level ${needOthers || S.ilvl}+) with ` : `Start from your rare ${S.base.n} (item level ${S.ilvl}) with `,
         have.map((t) => tt(t) + tierTxt(t) + (t.have === 'frac' ? ' (fractured)' : '')).join(', '),
-        S.owned.junk ? ` and ${S.owned.junk} other mod${S.owned.junk > 1 ? 's' : ''}` : '', `, counted at ${money(S.owned.price)}.`,
+        own.junk ? ` and ${own.junk} other mod${own.junk > 1 ? 's' : ''}` : '',
+        buy && buy.price == null ? ' (type its price above to add it to the cost).' : `, counted at ${money(own.price)}.`,
         res.used[E.ITEM] > 1.06 ? h('span', { class: 'note', text: ` Some crafts ruin it: on average you need ${count(res.used[E.ITEM])} of them.` }) : null));
     } else {
       steps.push(h('li', null, `Get white ${S.base.n} bases with item level ${S.ilvl}` +
@@ -928,7 +1098,7 @@
     }
 
     const nHave = targets.filter((t) => t.have).length;
-    const total = owned ? nHave + S.owned.junk : 4;
+    const total = owned ? nHave + own.junk : 4;
     if (fracT) {
       steps.push(h('li', null, total < 4 ? [cur(E.TIER_NAMES.exalt[0]), ' until it has 4 mods, then '] : null, cur(E.FRACTURE),
         `: it fractures one random mod of the ${Math.max(4, total)} (desecrated mods don't count). You need it to take ${tt(fracT)}; if it takes another, ` +
@@ -937,16 +1107,21 @@
     }
     if (!early && v.finish === 'reroll') {
       const nFracOwned = targets.filter((t) => t.have === 'frac').length;
-      const nFrac = nFracOwned + (fracT ? 1 : 0);
+      const fracEss = targets.filter((t) => !t.have && !t.canRoll && t.perfect.length && E.FRAC_ESSENCES.has(t.perfect[0].ess));
+      const nFrac = nFracOwned + (fracT ? 1 : 0) + fracEss.length;
       const fr = nFrac > 1 ? 'the fractured mods' : 'the fractured mod';
-      const free = fracT ? Math.max(4, total) - nFracOwned - 1 : total - nFracOwned;
+      const free = (fracT ? Math.max(4, total) - nFracOwned - 1 : total - nFracOwned) - fracEss.length;
+      for (const t of fracEss) {
+        steps.push(h('li', null, cur(t.perfect[0].ess), v.crystOmens ? [' with ', cur(E.OMEN.cryst[t.g])] : null,
+          `: removes a ${v.crystOmens ? E.SIDE_NAME[t.g] : 'random mod'} and adds ${tt(t)}, fractured (1.0), so no Chaos or Annulment can take it.`));
+      }
       const other = (n) => `${n} other mod${n > 1 ? 's' : ''}`;
       if (free > v.slots) {
         steps.push(h('li', null, cur(E.ANNUL), ` until only ${other(v.slots)} besides ${fr} ${v.slots > 1 ? 'are' : 'is'} left (about ${free - v.slots}).`));
       } else if (free < v.slots) {
         steps.push(h('li', null, cur(E.TIER_NAMES.exalt[0]), ` until it has ${other(v.slots)} besides ${fr}.`));
       }
-      const want = targets.filter((t) => !t.have && t.id !== v.fracTarget);
+      const want = targets.filter((t) => !t.have && t.id !== v.fracTarget && !fracEss.includes(t));
       const chaos = E.TIER_NAMES.chaos[v.rareTier];
       steps.push(h('li', null, cur(chaos), v.rareTier ? ` (skips mods below level ${E.TIER_MIN_LV.chaos[v.rareTier]})` : '',
         ` until it has ${want.map((t) => tt(t) + tierTxt(t)).join(' and ')}. A Chaos can't touch ${fr}, so it always swaps ` +
@@ -972,6 +1147,7 @@
         const perfectHere = v.viaPerfect && v.viaPerfect.target === t.id ? v.viaPerfect.essence : (!t.canRoll && t.perfect.length ? t.perfect[0].ess : null);
         if (perfectHere) {
           steps.push(h('li', null, cur(perfectHere), ` while the item still has a mod you don't want: removes a random mod and adds ${tt(t)}`,
+            E.FRAC_ESSENCES.has(perfectHere) ? ' (fractured in 1.0: nothing removes it after)' : '',
             v.crystOmens ? [' (', cur(E.OMEN.cryst.P), ' / ', cur(E.OMEN.cryst.S), ' pick the side it removes from)'] : '', '.'));
         }
         if (!t.canRoll && !t.perfect.length && t.desec.length && v.bone) {
@@ -994,19 +1170,20 @@
 
     // currency table
     const rows = Object.entries(res.used).map(([n, k]) => {
-      const unit = n === E.BASE ? S.basePriceEx / exPerDiv() : n === E.ITEM ? S.owned.price : p[n];
-      return { n: n === E.BASE ? 'White ' + S.base.n : n === E.ITEM ? 'Your ' + S.base.n : n, k, unit, sum: unit * k };
+      const unit = n === E.BASE ? S.basePriceEx / exPerDiv() : n === E.ITEM ? own.price : p[n];
+      return { n: n === E.BASE ? 'White ' + S.base.n : n === E.ITEM ? (buy ? 'Bought ' : 'Your ') + S.base.n : n, k, unit, sum: unit * k };
     }).sort((a, b) => b.sum - a.sum);
     const tbl = h('table', null, h('tr', null, h('th', null, 'Item'), h('th', { class: 'num' }, 'Used'), h('th', { class: 'num' }, 'Each'), h('th', { class: 'num' }, 'Total')));
     for (const r of rows) tbl.append(h('tr', null, h('td', { text: r.n }), h('td', { class: 'num', text: count(r.k) }), h('td', { class: 'num', text: money(r.unit) }), h('td', { class: 'num', text: money(r.sum) })));
 
+    const extra = buy ? (res.used[E.ITEM] || 1) * own.price : 0;
     return h('div', { class: 'recipe' + (best ? ' best' : '') },
       h('div', { class: 'recipe-head' },
-        h('span', { class: 'title', text: (best ? 'Cheapest: ' : '') + recipeTitle(v, targets) }),
-        h('span', { class: 'cost' }, '≈ ' + money(res.mean), h('small', { text: ' average' }))),
-      h('div', { class: 'spread', text: `Half of crafts cost under ${money(res.p50)}, 9 in 10 under ${money(res.p90)}.` }),
-      profitLine(res),
-      orderLine(res, targets),
+        h('span', { class: 'title', text: (best ? 'Cheapest: ' : '') + (buy ? 'Bought base, then ' + recipeTitle(v, targets).replace(/^Your item, then /, '') : recipeTitle(v, targets)) }),
+        h('span', { class: 'cost' }, '≈ ' + money(res.mean + extra), h('small', { text: ' average' }))),
+      h('div', { class: 'spread', text: `Half of crafts cost under ${money(res.p50 + extra)}, 9 in 10 under ${money(res.p90 + extra)}.` }),
+      buy ? null : profitLine(res),
+      orderLine(res, targets, !!buy),
       h('ol', null, steps),
       h('details', null, h('summary', null, 'Currency used per finished item'), tbl));
   }
@@ -1017,7 +1194,7 @@
     regal: [2, 'from the Regal Orb'], essence: [2, 'from the essence, for sure'], exalt: [3, 'from Exalts'],
     chaos: [3, 'from Chaos'], perfect: [4, 'from the Perfect essence'], desecrate: [5, 'from the Abyss bone'], other: [3, 'from later rolls'],
   };
-  function orderLine(res, targets) {
+  function orderLine(res, targets, bought) {
     if (!res.got) return null;
     const v = res.v;
     const tt = (t) => S.pool.groups.get(t.group).text.split('\n')[0] + (t.minTier ? (t.minTier === 1 ? ' T1' : ` T${t.minTier}+`) : '');
@@ -1028,7 +1205,7 @@
       const rank = t.have === 'frac' ? -1 : (SRC[main] || SRC.other)[0];
       return { t, main, alt, rank, frac: t.have === 'frac' || v.fracTarget === t.id };
     }).sort((a, b) => a.rank - b.rank || (a.frac ? -1 : 0) - (b.frac ? -1 : 0));
-    const lab = (src) => (SRC[src] || SRC.other)[1];
+    const lab = (src) => (bought && src === 'owned' ? 'on the item you buy' : (SRC[src] || SRC.other)[1]);
     // a magic item has one prefix and one suffix: two mods of one side can't both come from it
     const steps = [];
     for (const x of list) {
@@ -1041,7 +1218,8 @@
       if (n) parts.push(' → ');
       const x = st.items[0];
       if (st.items.length === 1) {
-        parts.push(h('span', { class: 'step' }, h('b', { text: tt(x.t) }), ' ' + lab(x.main) +
+        const essName = x.main === 'perfect' ? (v.viaPerfect && v.viaPerfect.target === x.t.id ? v.viaPerfect.essence : (x.t.perfect[0] || {}).ess) : null;
+        parts.push(h('span', { class: 'step' }, h('b', { text: tt(x.t) }), ' ' + (essName ? 'from ' + essName + (E.FRAC_ESSENCES.has(essName) ? ' (fractured)' : '') : lab(x.main)) +
           (x.alt ? ` (or ${lab(x.alt)})` : '') +
           (x.t.have === 'frac' ? ' (fractured)' : v.fracTarget === x.t.id ? ', then fractured' : '')));
         return;
@@ -1092,6 +1270,8 @@
       'poe2db lists weight 1 for about 60 mods, most of them new or changed in 1.0 (spell levels on staves and wands, minion levels on sceptres, cast speed on jewellery...). Their real weights are unknown: they show "weight ?" and the recipes treat them as almost impossible to roll.',
       'The search also hunts the hardest mod first: Transmute/Augment or Alchemy until it shows up, then the rest. White bases count toward the "at most N bases" limit; when a cheaper recipe needs more, the result says so.',
       'Mark mods as "On my item" or "Fractured on my item" to start from an item you have or buy: give its price and how many other mods it has.',
+      'Essence of the Breach adds its +20% maximum quality fractured (1.0): Chaos and Annulment can\'t take it, so recipes use it before Chaos rerolls. It is taken as allowed on an item that already has a fractured mod (the guides do it; not confirmed).',
+      '"Buy a base that already has the hard mod?" prices the rest of the craft from a bought rare with that mod and the number of other mods you set, then shows the most that base is worth. Prices come from you: the trade site doesn\'t let other sites read them, the links only open its search.',
       'Making room: besides plain Annulment and Chaos, the search tries a rule that picks per Annulment. With nothing you want at risk it uses a plain Annulment; when a wanted mod sits on the other side and is worth more than the omen (what it would cost to add it again), it adds the side Annulment omen.',
       '"Order" under each recipe comes from the simulation: where each wanted mod came from on the finished items (magic base, Alchemy, essence, Exalts, Chaos...).',
       '"Which base and item level?" compares the chance per Exalt (with a side omen) of each mod on every attribute type, at the lowest item level each base can have (a base never drops below its own level). It is a quick check: run the recipe on the base it suggests to compare costs. Bases whose implicit changes the number of prefixes and suffixes (Tenebrous, Penumbra, Dusk and Gloam rings...) are simulated with that room on rares; a magic item is taken as 1 prefix + 1 suffix on them too (not sure).',

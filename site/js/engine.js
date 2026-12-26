@@ -34,6 +34,8 @@
   const BASE = 'base';
   const ITEM = 'item'; // the user's own item (owned starts)
   const FRACTURE = 'Fracturing Orb';
+  // 1.0: these essences add their mod fractured (Chaos and Annulment can't take it)
+  const FRAC_ESSENCES = new Set(['Essence of the Breach']);
   const SIDE_NAME = { P: 'prefix', S: 'suffix' };
   const OTHER = { P: 'S', S: 'P' };
 
@@ -380,10 +382,13 @@
       this.targetOf = targetTable(pool, targets);
       // bit masks over target ids: which side, and how each target is obtained
       this.full = (1 << targets.length) - 1;
-      this.rollP = 0; this.rollS = 0; this.perfMask = 0; this.desMask = 0;
+      this.rollP = 0; this.rollS = 0; this.perfMask = 0; this.desMask = 0; this.fracPerf = 0;
       for (const t of targets) {
         const how = special(v, t), bit = 1 << t.id;
-        if (how === 'perfect') this.perfMask |= bit;
+        if (how === 'perfect') {
+          this.perfMask |= bit;
+          if (FRAC_ESSENCES.has(essenceFor(v, t))) this.fracPerf |= bit;
+        }
         else if (how === 'desec') this.desMask |= bit;
         else if (t.canRoll) { if (t.g === 'P') this.rollP |= bit; else this.rollS |= bit; }
       }
@@ -631,8 +636,7 @@
 
     perfectEssence(item, t) {
       const v = this.v, pool = this.pool;
-      const essName = (v.viaPerfect && v.viaPerfect.target === t.id) ? v.viaPerfect.essence : t.perfect[0].ess;
-      const ess = pool.essences.get(essName);
+      const ess = pool.essences.get(essenceFor(v, t));
       if (!ess) return false;
       const s = t.g, o = OTHER[s];
       const js = this.junk(s), jo = this.junk(o);
@@ -652,7 +656,7 @@
       const ok = ess.mods.filter((i) => !item.blocked(pool.mods[i]));
       if (!ok.length || item.open(s) <= 0) return true;
       const i = ok[Math.floor(this.rng() * ok.length)];
-      item.add(i, false, false, 'perfect');
+      item.add(i, false, FRAC_ESSENCES.has(ess.name), 'perfect');
       this.hit('perfect', this.isTarget(i));
       return true;
     }
@@ -737,6 +741,18 @@
      */
     reroll(item) {
       const v = this.v;
+      // a fractured essence mod (Essence of the Breach) first: the Chaos can't take it afterwards
+      for (let guard = 0; guard < 8; guard++) {
+        const pm = this.full & ~this.scan(item) & this.fracPerf;
+        if (!pm) break;
+        const t = this.t[lowBit(pm)];
+        if (item.open(t.g) <= 0 && !(v.crystOmens && this.junk(t.g) > 0)) {
+          this.use(ANNUL);
+          if (!this.removeRandom(item, null, false)) return false;
+          continue;
+        }
+        if (!this.perfectEssence(item, t)) return false;
+      }
       for (let guard = 0; item.free() > v.slots && guard < 12; guard++) {
         if (!(this.full & ~this.scan(item))) return true;
         this.use(ANNUL);
@@ -772,6 +788,11 @@
 
   const ONLY_P = ['P'], ONLY_S = ['S'];
   const lowBit = (m) => 31 - Math.clz32(m & -m);
+
+  function essenceFor(v, t) {
+    if (v.viaPerfect && v.viaPerfect.target === t.id) return v.viaPerfect.essence;
+    return t.perfect.length ? t.perfect[0].ess : null;
+  }
 
   /** How a target is obtained when not by a normal roll: 'perfect', 'desec' or null. */
   function special(v, t) {
@@ -925,8 +946,10 @@
     const missing = targets.filter((t) => !t.have);
     const missingLv = Math.max(0, ...missing.filter((t) => t.canRoll).map((t) => t.maxLv));
     const chaosTiers = [0, 1, 2].filter((k) => TIER_MIN_LV.chaos[k] <= missingLv && has(TIER_NAMES.chaos[k]) && (opts.greater || k === 0));
-    // Chaos rerolls next to fractured mods: only for mods a Chaos can roll
-    const rerollOk = !magicOnly && chaosTiers.length && has(ANNUL) && missing.length && missing.every((t) => t.canRoll);
+    // Chaos rerolls next to fractured mods: only for mods a Chaos can roll, or that an essence adds fractured
+    const fracEss = (t) => !t.canRoll && t.perfect.length > 0 && FRAC_ESSENCES.has(t.perfect[0].ess) && has(t.perfect[0].ess);
+    const rerollOk = !magicOnly && chaosTiers.length && has(ANNUL) && missing.some((t) => t.canRoll) &&
+      missing.every((t) => t.canRoll || fracEss(t));
     const nFrac = targets.filter((t) => t.have === 'frac').length;
     const rerollDims = [
       ['slots', [1, 2, 3, 4, 5].filter((k) => k <= pool.caps.P + pool.caps.S - 1)],
@@ -1053,7 +1076,10 @@
       for (const t of hard) {
         const others = targets.filter((o) => o.id !== t.id);
         // Chaos rerolls only chase one mod well: with two or more left the Chaos keeps taking the first one back
-        const finishes = ['exalt'].concat(others.length === 1 && others.every((o) => o.canRoll) && chaosTiers.length && has(ANNUL) ? ['reroll'] : []);
+        // (a mod an essence adds fractured doesn't count: it's done before the Chaos)
+        const rolled = others.filter((o) => !fracEss(o));
+        const finishes = ['exalt'].concat(rolled.length === 1 && rolled[0].canRoll && others.every((o) => o.canRoll || fracEss(o)) &&
+          chaosTiers.length && has(ANNUL) ? ['reroll'] : []);
         for (const finish of finishes) {
           if (has(ALCH)) starts.push({ start: 'alch', keep: 1, alchOmen: null, fracTarget: t.id, finish });
           for (const mt of tiersOk('transmute').slice(0, 2)) {
@@ -1293,7 +1319,7 @@
 
   const api = {
     TIER_NAMES, TIER_MIN_LV, OMEN, ALCH, ANNUL, BASE, ITEM, FRACTURE, SIDE_NAME, OTHER,
-    preparePool, compileTargets, groupOdds, quickOdds, affixCaps, search, evaluate, variants, space, sampleStart, Sim, Item, mulberry32, bonesFor, firstValue,
+    preparePool, compileTargets, groupOdds, quickOdds, affixCaps, search, FRAC_ESSENCES, evaluate, variants, space, sampleStart, Sim, Item, mulberry32, bonesFor, firstValue,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.P2CEngine = api;

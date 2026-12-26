@@ -6,6 +6,7 @@ A website for Path of Exile 2 crafting. Pick a base and it shows every mod that 
 
 - **Bases and mods for every equipment class**, taken from [poe2db](https://poe2db.tw/us/Modifiers): prefixes, suffixes, desecrated mods (Amanamu, Kurgal, Ulaman), essences, Perfect essences and alloys, corruption enchants and Bloodmarks.
 - **Craft ideas:** known 1.0 methods from community guides (fracture sniping, Chaos on a fractured +3 amulet, the fractured-Spirit +3 amulet finish, +2 minion helmets, 35% movement speed boots, Perfect Exalt fishing, Forgemarks, the Sanctify gamble), with their sources and today's prices of every currency they use, plus build pieces found with the simulation (triple resistance Tenebrous Ring, life and resistances ring, Spirit + Energy Shield body armour, +4 projectile bow, +1 projectile quiver). One click loads the item and mods into the calculator and prices the craft.
+- **Buy instead of crafting:** after a search, the page prices finishing the craft from a bought rare that already has the hardest mod (fractured, or not fractured so the recipe can fracture it), with the other mods it has. It shows the most that base is worth paying, a box for the price you find, the total against crafting from white, and links that open the trade site searching for it (the trade site doesn't let other sites read its prices, so you look them up). The links use the trade stat ids that `tools/fetch.py` downloads.
 - **Which base and item level:** for the mods you picked, the chance per Exalt on every attribute type of the class and at the lowest item level each base can have, with a "Use" button. Bases whose implicit changes how many prefixes and suffixes a rare can have (Tenebrous Ring: 1 + 5) are suggested when your mods are mostly on one side, and the simulation uses that room.
 - **Filters** for bases (attribute type, Normal/Runeforged/Runemastered, required level) and a list of each class's uniques, with their mods and poe.ninja price.
 - **Odds:** each tier's weight, and the chance that one Exalted Orb hits it, on any side or with a Sinistral/Dextral Exaltation omen. Item level and the Greater/Perfect orbs' minimum modifier level are taken into account.
@@ -35,6 +36,7 @@ It's a simulation, not a promise: read **How this is worked out** on the page be
 - Desecrated mods have no public weights, so they are assumed equal.
 - Flask and charm pages on poe2db have no weights either.
 - poe2db lists weight 1 for about 60 mods, most of them new or changed in 1.0 (spell levels on staves and wands, minion levels on sceptres, cast speed on jewellery...). Their real weight is unknown: the page marks them "weight ?".
+- Essence of the Breach adds its quality fractured (1.0), so recipes put it before Chaos rerolls. Fracturing Orb is blocked on items with a fractured mod, but the Breach is taken as allowed after one (the guides do it): not confirmed.
 - Homogenising and Catalysing omens, Forgemarks, Bloodvials, Sanctification and Recombinators aren't modelled.
 
 ## Use it
@@ -51,6 +53,7 @@ The data is in `site/data/` (generated, committed so the site works anywhere):
 python3 -I tools/fetch.py                 # mods + bases from poe2db, prices from poe.ninja (~2 min)
 python3 -I tools/fetch.py --prices-only   # prices only (a few seconds)
 python3 -I tools/fetch.py --league "Conquerors of Wraeclast"
+python3 -I tools/fetch.py --trade-only    # trade site stat ids for the trade links
 ```
 
 Raw pages are cached in `cache/raw/` for 20 hours; `--refresh` ignores the cache.

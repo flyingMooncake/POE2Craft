@@ -28,6 +28,7 @@ OUT = ROOT / "site" / "data"
 UA = "poe2craft/1.0 (personal PoE2 crafting helper)"
 POE2DB = "https://poe2db.tw/us/"
 NINJA = "https://poe.ninja/poe2/api/economy/"
+TRADE = "https://www.pathofexile.com/api/trade2/data/"
 MAX_AGE = 20 * 3600
 
 # poe2db item class pages that list equipment bases.
@@ -319,6 +320,45 @@ def fetch_unique_prices(league):
     return out
 
 
+def trade_key(line):
+    """Mod line as the trade site writes it: no '+' before numbers, lower case."""
+    return re.sub(r"\s+", " ", re.sub(r"\+(?=#)", "", line)).strip().lower()
+
+
+def mod_lines():
+    """Every stat line of the mod pages in site/data/mods/."""
+    lines = set()
+    for f in (OUT / "mods").glob("*.js"):
+        body = f.read_text(encoding="utf-8")
+        page = json.loads(body[body.index("(") + 1: body.rindex(")")])
+        for m in page["mods"]:
+            for line in (m.get("k") or "").split("\n"):
+                if line:
+                    lines.add(line)
+    return lines
+
+
+def fetch_trade(league, refresh):
+    """Trade site stat ids (explicit and fractured) for the mod lines, for the page's trade search links."""
+    d = json.loads(get(TRADE + "stats", "trade2-stats.json", refresh, delay=0.5))
+    by = {}
+    for grp in d["result"]:
+        if grp["id"] not in ("explicit", "fractured"):
+            continue
+        for e in grp["entries"]:
+            k = trade_key(re.sub(r"\s*\(Local\)$", "", e["text"], flags=re.I))
+            num = e["id"].split(".", 1)[1]
+            lst = by.setdefault(k, {"e": [], "f": []})["e" if grp["id"] == "explicit" else "f"]
+            if num not in lst:
+                lst.append(num)
+    stats = {}
+    for line in mod_lines():
+        k = trade_key(line)
+        if k in by:
+            stats[k] = by[k]
+    return {"league": league, "stats": stats}
+
+
 def write_js(path, var_call, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{var_call}({json.dumps(payload, separators=(',', ':'), ensure_ascii=False)});\n",
@@ -330,7 +370,17 @@ def main():
     ap.add_argument("--league", default=None, help="poe.ninja league (default: current softcore league)")
     ap.add_argument("--refresh", action="store_true", help="ignore cached poe2db pages")
     ap.add_argument("--prices-only", action="store_true")
+    ap.add_argument("--trade-only", action="store_true", help="only refresh the trade site stat ids")
     a = ap.parse_args()
+
+    index_path = OUT / "index.js"
+    if a.trade_only:
+        old = index_path.read_text(encoding="utf-8")
+        data = json.loads(old[old.index("(") + 1: old.rindex(")")])
+        data["trade"] = fetch_trade(data["meta"]["league"], True)
+        log(f"trade stats: {len(data['trade']['stats'])} mod lines")
+        write_js(index_path, "P2C.indexLoaded", data)
+        return 0
 
     league = a.league
     if not league:
@@ -395,6 +445,19 @@ def main():
         "exaltedPerDivine": rates.get("exalted"),
     }
     data["prices"] = prices
+    if not a.prices_only:
+        try:
+            data["trade"] = fetch_trade(league, a.refresh)
+            log(f"trade stats: {len(data['trade']['stats'])} mod lines")
+        except Exception as ex:  # the trade site can refuse some networks: keep the old ids
+            log(f"trade stats failed ({ex}), keeping the old ones")
+            if index_path.exists():
+                old = index_path.read_text(encoding="utf-8")
+                prev = json.loads(old[old.index("(") + 1: old.rindex(")")]).get("trade")
+                if prev:
+                    data["trade"] = prev
+    if data.get("trade"):
+        data["trade"]["league"] = league
     data["uniquePrices"] = fetch_unique_prices(league)
     log(f"unique prices: {len(data['uniquePrices'])}")
     write_js(index_path, "P2C.indexLoaded", data)
