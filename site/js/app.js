@@ -50,6 +50,7 @@
     sell: null, // what a finished item sells for (div): recipes show the profit
     buy: {}, // price you'd pay for a base that already has a mod: "group@tier!f" -> div
     buyJunk: 3, buyRun: 0, // other mods on the bought rare
+    link: null, // poe2verlay on this computer: false = not there, else its /status
     results: null, running: false, runId: 0,
   };
 
@@ -819,8 +820,9 @@
     const hard = normal.slice().sort((a, b) => odds(a) - odds(b)).slice(0, 2);
     const plan = [];
     hard.forEach((t, k) => { plan.push({ t, frac: true }); if (k === 0) plan.push({ t, frac: false }); });
-    r.buy = { pending: plan.length, rows: [], junk: S.buyJunk };
+    r.buy = { pending: plan.length, rows: [], junk: S.buyJunk, live: {} };
     renderBuy();
+    livePrices(r, plan, run);
     for (const pl of plan) {
       const spec = S.targets.map((x) => (x.group === pl.t.group ? Object.assign({}, x, { have: pl.frac ? 'frac' : 'have' }) : x));
       const comp = E.compileTargets(S.pool, spec);
@@ -877,6 +879,13 @@
     return vals.length >= 2 && /Adds .* to /.test(line) ? (vals[0] + vals[1]) / 2 : vals[0];
   }
   function tradeUrl(t, frac, base, minIlvl) {
+    const query = tradeQuery(t, frac, base, minIlvl);
+    if (!query) return null;
+    const league = P2C.index.trade.league || P2C.index.meta.league;
+    return 'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league) + '?q=' +
+      encodeURIComponent(JSON.stringify({ query, sort: { price: 'asc' } }));
+  }
+  function tradeQuery(t, frac, base, minIlvl) {
     const T = P2C.index.trade;
     if (!T || !T.stats) return null;
     const g = S.pool.groups.get(t.group);
@@ -896,9 +905,75 @@
     if (!base) tf.category = { option: TRADE_CAT[S.cls] };
     const query = { status: { option: 'online' }, stats, filters: { type_filters: { filters: tf } } };
     if (base) query.type = base;
-    const league = T.league || P2C.index.meta.league;
-    return 'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(league) + '?q=' +
-      encodeURIComponent(JSON.stringify({ query, sort: { price: 'asc' } }));
+    return query;
+  }
+
+  // ---------- poe2verlay on this computer: live trade prices ----------
+  // The trade site doesn't let other sites read it; poe2verlay (the price overlay) searches it and answers on 127.0.0.1.
+  const LINK = 'http://127.0.0.1:47923';
+  async function probeLink() {
+    try {
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 2000);
+      const r = await fetch(LINK + '/status', { signal: ctl.signal, cache: 'no-store' });
+      clearTimeout(tm);
+      S.link = r.ok ? await r.json() : false;
+    } catch (_) {
+      S.link = false;
+    }
+    return S.link;
+  }
+  async function linkSearch(query) {
+    const r = await fetch(LINK + '/trade', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }), cache: 'no-store' });
+    let j = null;
+    try { j = await r.json(); } catch (_) { /* not json */ }
+    if (!r.ok) throw new Error((j && j.error) || 'poe2verlay answered ' + r.status);
+    return j;
+  }
+  /** Live prices for each buy option, one search at a time (the trade site limits how fast). */
+  async function livePrices(r, plan, run) {
+    if (!(await probeLink())) { renderBuy(); return; }
+    // armour: each attribute type has its own mods, so search your base; otherwise any base of the class
+    const split = new Set(basesOf(S.cls).map((b) => b.page)).size > 1;
+    for (const pl of plan) {
+      if (run !== S.buyRun || S.results !== r) return;
+      const others = r.targets.filter((t) => t.id !== pl.t.id);
+      const minIlvl = Math.max(0, ...others.map((t) => t.needIlvl || 0));
+      const query = tradeQuery(pl.t, pl.frac, split ? S.base.n : null, minIlvl);
+      const key = pl.t.group + '@' + (pl.t.minTier || '') + (pl.frac ? '!f' : '!h');
+      if (!query) { r.buy.live[key] = { error: 'no trade id for this mod' }; continue; }
+      r.buy.live[key] = { loading: true };
+      renderBuy();
+      try {
+        r.buy.live[key] = await linkSearch(query);
+      } catch (ex) {
+        r.buy.live[key] = { error: ex.message };
+      }
+      if (run !== S.buyRun || S.results !== r) return;
+      renderBuy();
+    }
+  }
+  const cheapestLive = (live) => (live && live.listings ? live.listings.find((l) => l.divine != null) : null);
+
+  function liveLine(live, junk) {
+    if (!live) return null;
+    if (live.loading) return h('div', { class: 'live dim', text: 'Asking poe2verlay for trade prices…' });
+    if (live.error) return h('div', { class: 'live bad', text: 'Trade prices: ' + live.error });
+    const ls = live.listings || [];
+    const box = h('div', { class: 'live' }, `On trade now: ${count(live.total)} listed`, ls.length ? ', cheapest ' : '.');
+    ls.slice(0, 5).forEach((l, k) => {
+      const nm = l.mods.length;
+      const tip = [l.title + (l.ilvl ? ` · item level ${l.ilvl}` : ''), l.price + (l.instant ? ' · instant buyout' : '') + ' · listed ' + l.age]
+        .concat(l.mods.map((m) => (m.k === 'fractured' ? '[fractured] ' : m.k === 'desecrated' ? '[desecrated] ' : '') + m.t)).join('\n');
+      if (k) box.append(' · ');
+      box.append(h('span', { class: 'chip' + (nm > junk + 1 ? ' more' : ''), title: tip }, l.divine != null ? money(l.divine) : l.price, h('small', { text: ` (${nm} mods)` })));
+    });
+    if (live.url) box.append(' ', h('a', { href: live.url, target: '_blank', rel: 'noopener', text: 'open the search' }));
+    const first = cheapestLive(live);
+    if (first && first.mods.length !== junk + 1) {
+      box.append(h('div', { class: 'dim', text: `The cheapest has ${first.mods.length} mods: set "other mods" above to ${Math.max(0, Math.min(5, first.mods.length - 1))} to price it as it is (hybrid mods count as 2 lines).` }));
+    }
+    return box;
   }
 
   function renderBuy() {
@@ -915,20 +990,24 @@
       h('p', { class: 'hint' }, `The cheapest craft from white is ${money(craft)}. Below: what finishing costs from a bought rare ${S.base.n} with one of your mods and `,
         junkSel, ` other mods, and the most it's worth paying. Look up the price on trade and type it in.`));
     for (const { row, be } of rows) {
+      const live = r.buy.live[row.key];
+      const auto = cheapestLive(live);
+      const priceOf = () => (S.buy[row.key] != null ? S.buy[row.key] : auto ? auto.divine : null);
       const price = S.buy[row.key];
-      const best = buyTotal(row, price);
+      const best = buyTotal(row, priceOf());
       const others = row.targets.filter((t) => !t.have);
       const minIlvl = Math.max(0, ...others.map((t) => t.needIlvl || 0));
       const out = h('span', { class: 'verdict' });
       const showVerdict = () => {
-        const p2 = S.buy[row.key];
+        const p2 = priceOf();
         out.textContent = '';
         if (p2 == null) return;
         const b2 = buyTotal(row, p2);
         out.className = 'verdict ' + (b2.total < craft ? 'good' : 'bad');
-        out.textContent = `Total ${money(b2.total)}: ` + (b2.total < craft ? `${money(craft - b2.total)} cheaper than crafting it all.` : `crafting from white is ${money(b2.total - craft)} cheaper.`);
+        out.textContent = (S.buy[row.key] == null ? 'At the cheapest listing: ' : '') + `total ${money(b2.total)}, ` +
+          (b2.total < craft ? `${money(craft - b2.total)} cheaper than crafting it all.` : `crafting from white is ${money(b2.total - craft)} cheaper.`);
       };
-      const inp = h('input', { type: 'number', class: 'small', min: 0, step: 'any', placeholder: '?', value: price != null ? price : null });
+      const inp = h('input', { type: 'number', class: 'small', min: 0, step: 'any', placeholder: auto ? String(+auto.divine.toFixed(2)) : '?', value: price != null ? price : null });
       inp.addEventListener('input', () => {
         const v = parseFloat(inp.value);
         if (inp.value === '' || !isFinite(v) || v < 0) delete S.buy[row.key]; else S.buy[row.key] = v;
@@ -953,10 +1032,11 @@
             recipeBox.hidden = !recipeBox.hidden;
             if (!recipeBox.hidden) {
               recipeBox.textContent = '';
-              const b3 = buyTotal(row, S.buy[row.key]);
-              recipeBox.append(renderRecipe(b3.res, row.targets, false, { price: S.buy[row.key], junk: r.buy.junk }));
+              const b3 = buyTotal(row, priceOf());
+              recipeBox.append(renderRecipe(b3.res, row.targets, false, { price: priceOf(), junk: r.buy.junk }));
             }
           }, text: 'Show the recipe' })),
+        liveLine(live, r.buy.junk),
         recipeBox);
       showVerdict();
       wrap.append(el);
@@ -964,6 +1044,11 @@
     if (r.buy.pending > 0) wrap.append(h('p', { class: 'hint', text: `Checking what buying would save… (${r.buy.pending} left)` }));
     else if (!rows.length) wrap.append(h('p', { class: 'hint', text: 'No buy option finished in the simulation.' }));
     if (!P2C.index.trade) wrap.append(h('p', { class: 'hint', text: 'Trade links need the trade stat list, not in this data yet.' }));
+    if (S.link === false) {
+      wrap.append(h('p', { class: 'hint', text: 'Live prices: run poe2verlay 1.3.5 or newer on this computer (tray menu: "Give POE2Craft (website) trade prices" ticked) and search again. If the browser asks to let this site reach devices on your local network, allow it.' }));
+    } else if (S.link) {
+      wrap.append(h('p', { class: 'hint', text: `Live prices from the trade site through poe2verlay ${S.link.version} (${S.link.league}).` }));
+    }
     box.append(wrap);
   }
 
